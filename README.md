@@ -15,7 +15,7 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect eighteen passing tests on Linux.
+A successful comparison is silent. Expect 21 passing tests on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -114,6 +114,36 @@ Use a fresh extraction. Host configuration, settings and speed can differ.
 Every live report includes `server_sha256` for the executable, `model.sha256`
 for the weights and `smoke_inputs_verified`. A false value means the optional
 check was skipped. The mock sample contains no live fingerprints.
+
+## Check two saved smoke reports
+
+Save two successful runs of the verified command above on the same machine
+by appending `> before.json` and `> after.json` respectively. Use the same
+`--runs` value for both. The checker reads JSON locally without launching
+a server or changing either file.
+
+```sh
+python3 compare.py before.json after.json
+```
+
+- **Exit 0** means recorded inputs match. Compare the short and long summary
+  rows separately after confirming similar load on the same machine.
+- **Exit 1** lists differing fields such as thread count, CPU quota, prompt
+  token count or repetition count.
+- **Exit 2** means the check cannot establish a match. Examples include mock
+  or unverified data, different pinned hashes, incomplete repetitions,
+  inconsistent summaries and older reports missing required fields.
+
+The check uses this checkout’s smoke manifest, settings and UTF-8 prompt
+hashes. It checks every repetition. Live reports record CPU affinity count
+and the visible cgroup v2 `cpu.max` value (quota and period in microseconds).
+For example, `400000 100000` allows four CPUs of time per period. `max`
+indicates no quota at that level. Nested groups or unavailable data produce
+`null` and prevent a match. Hidden parent limits can still apply.
+
+JSON is editable. This checks recorded metadata only. It cannot authenticate
+a run, measure contention, identify a machine or establish cross-host
+comparability. No performance thresholds are applied.
 
 ## Reading the measurements
 

@@ -225,6 +225,27 @@ def verify_smoke(reference, executable_hash, model_hash, quant):
         raise ValueError("Smoke quantization label mismatch")
 
 
+def cpu_limits(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
+    # Avoid guessing a nested group's quota or recording cgroup paths.
+    try:
+        affinity = len(os.sched_getaffinity(0))
+    except OSError:
+        affinity = None
+    quota = None
+    try:
+        if b"0::/" in membership.read_bytes().splitlines():
+            limit, period = (root / "cpu.max").read_text().split()
+            if int(period) > 0 and (limit == "max" or int(limit) > 0):
+                quota = f"{limit} {period}"
+    except (OSError, ValueError):
+        pass
+    return dict(affinity_cpus=affinity, cpu_max=quota)
+
+
+def prompt_hash(prompt):
+    return hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+
+
 def benchmark(args):
     provenance = {}
     if args.mock:
@@ -251,7 +272,7 @@ def benchmark(args):
         if not args.verify_smoke:
             digest = sha256(args.model)
         model = dict(file=args.model.name, sha256=digest, quantization=args.quant)
-        hardware = dict(cpu=proc_field("/proc/cpuinfo", "model name"),
+        hardware = dict(**cpu_limits(), cpu=proc_field("/proc/cpuinfo", "model name"),
                         logical_cpus=os.cpu_count(), ram_mib=memory_mib("/proc/meminfo", "MemTotal"),
                         os=f"Linux {platform.release()} {platform.machine()}")
     rows = []
@@ -265,6 +286,7 @@ def benchmark(args):
                 result["peak_rss_mib"] = rss
             else:
                 result = live_case(args, prompt, f"Run {run}, {case} prompt")
+                result["prompt_sha256"] = prompt_hash(prompt)
             rows.append(dict(run=run, mode=mode, case=case, prompt_chars=len(prompt), **result))
     return dict(mode=mode, **provenance,
                 runtime="llama.cpp llama-server", version=version, hardware=hardware,
