@@ -42,16 +42,47 @@ class FitTests(unittest.TestCase):
         self.assertEqual(short["max_peak_rss_mib"], 80)
         self.assertEqual(long["median_ttft_ms"], 20)
 
+    def test_bundled_library_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lib = root / "libexample.so.1"
+            link = root / "libexample.so"
+            runtime = dict(library_sha256={lib.name: hashlib.sha256(b"original").hexdigest()},
+                           library_symlinks={link.name: lib.name})
+            link.symlink_to(lib.name)
+            with self.assertRaisesRegex(ValueError, "bundled library"):
+                fit.verify_libraries(root, runtime)
+            lib.write_bytes(b"original")
+            fit.verify_libraries(root, runtime)
+            lib.write_bytes(b"modified")
+            with self.assertRaisesRegex(ValueError, "bundled library"):
+                fit.verify_libraries(root, runtime)
+            lib.write_bytes(b"original")
+            link.unlink()
+            link.symlink_to("different.so")
+            with self.assertRaisesRegex(ValueError, "bundled link"):
+                fit.verify_libraries(root, runtime)
+            link.unlink()
+            link.symlink_to(lib.name)
+            lib.rename(root / "copy")
+            lib.symlink_to("copy")
+            with self.assertRaisesRegex(ValueError, "bundled library"):
+                fit.verify_libraries(root, runtime)
+
     def test_reference_inputs(self):
         ref = json.loads(Path("smoke-provenance.json").read_text())
-        binary = ref["runtime"]["executable_sha256"]
+        runtime = ref["runtime"]
+        self.assertEqual(len(runtime["library_sha256"]), 28)
+        self.assertEqual(len(runtime["library_symlinks"]), 10)
+        self.assertIn("libllama-server-impl.so", runtime["library_sha256"])
+        binary = runtime["executable_sha256"]
         model = ref["model"]["sha256"]
         quant = ref["model"]["quantization"]
-        fit.verify_smoke(binary, model, quant)
+        fit.verify_smoke(ref, binary, model, quant)
         for bad in [(ref["runtime"]["archive_sha256"], model, quant),
                     (binary, "0" * 64, quant), (binary, model, "Q8_0")]:
             with self.assertRaises(ValueError):
-                fit.verify_smoke(*bad)
+                fit.verify_smoke(ref, *bad)
         readme = Path("README.md").read_text()
         for value in (ref["runtime"]["url"], ref["runtime"]["archive_sha256"],
                       ref["model"]["url"], model):

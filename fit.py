@@ -167,8 +167,25 @@ def sha256(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def verify_smoke(executable_hash, model_hash, quant):
-    reference = json.loads(Path(__file__).with_name("smoke-provenance.json").read_text())
+def verify_libraries(directory, runtime):
+    """Check only the adjacent archive entries, without following library links."""
+    hashes = runtime["library_sha256"]
+    links = runtime["library_symlinks"]
+    for name in (*hashes, *links):
+        if Path(name).name != name or ".so" not in name:
+            raise ValueError("Invalid bundled library name")
+        path = directory / name
+        try:
+            if name in links:
+                if not path.is_symlink() or os.readlink(path) != links[name]:
+                    raise ValueError(f"Missing or incorrect bundled link: {name}")
+            elif path.is_symlink() or not path.is_file() or sha256(path) != hashes[name]:
+                raise ValueError(f"Missing or modified bundled library: {name}")
+        except OSError:
+            raise ValueError(f"Cannot read bundled library: {name}") from None
+
+
+def verify_smoke(reference, executable_hash, model_hash, quant):
     if executable_hash != reference["runtime"]["executable_sha256"]:
         raise ValueError("Smoke llama-server SHA-256 mismatch")
     if model_hash != reference["model"]["sha256"]:
@@ -193,7 +210,9 @@ def benchmark(args):
         server_hash = sha256(Path(args.server))
         if args.verify_smoke:
             digest = sha256(args.model)
-            verify_smoke(server_hash, digest, args.quant)
+            reference = json.loads(Path(__file__).with_name("smoke-provenance.json").read_text())
+            verify_smoke(reference, server_hash, digest, args.quant)
+            verify_libraries(Path(args.server).resolve().parent, reference["runtime"])
         provenance = dict(server_sha256=server_hash, smoke_inputs_verified=args.verify_smoke)
         version = subprocess.check_output(
             [args.server, "--version"], env=SERVER_ENV, stderr=subprocess.STDOUT,
