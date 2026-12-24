@@ -1,0 +1,87 @@
+# Modelheadroom · Local Model Fit Check
+
+Compare short and long prompts on one local GGUF with the CPU backend of
+[llama.cpp](https://github.com/ggml-org/llama.cpp). A single Python script
+writes a JSON report to stdout. No packages, accounts or model downloads.
+
+## Quickstart
+
+Start in the repository root with Python 3.11+ and a POSIX shell.
+
+```sh
+python3 fit.py --mock > mock.json
+cmp sample.json mock.json
+python3 fit.py --mock --runs 3
+python3 -m unittest -v
+```
+
+A successful comparison is silent. Expect seven passing tests on Linux.
+The process test uses a temporary loopback HTTP fixture and skips on other systems.
+The mock command uses an in-memory transport and needs no network or server.
+
+**MOCK ONLY** — these numbers and the sample hardware are fictional.
+The full [sample](sample.json) carries the same warning in its mode field.
+
+| Case | Prompt tokens | Output tokens | TTFT (ms) | Output tokens/s | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| short | 14 | 64 | 50 | 32 | 1024 |
+| long | 1514 | 64 | 640 | 25 | 1184 |
+
+The second command using `--mock` prints six numbered results and two summary
+rows. Every row carries its mode. With `--runs 3`, each summary reports the
+median TTFT, median decode rate and largest peak RSS across three runs of
+that prompt. The synthetic inputs repeat exactly. Omit `--runs` for one pair.
+
+## Opt in to a real run
+
+Use Linux x86-64 with readable procfs, a trusted local llama-server build on
+PATH, and a single local text GGUF you have permission to use. Use a model
+supporting 4096 context tokens. See the upstream
+[server reference](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
+for the native streaming completion API. No running server is needed.
+
+From the project directory, replace the example file path and quantization
+label below with your own. The label is recorded as supplied.
+
+```sh
+MODEL=/absolute/path/to/model-Q4_K_M.gguf
+QUANT=Q4_K_M
+llama-server --version
+python3 fit.py --model "$MODEL" --quant "$QUANT" --threads 4 --runs 3 > live.json &&
+  python3 -m json.tool live.json
+```
+
+Use `--server /absolute/path/to/llama-server` for a build outside PATH.
+Success gives mode `live`, hardware, runtime version, model basename and SHA-256,
+settings and six live result rows plus two summaries. This starts six servers in sequence. Failure exits nonzero with a diagnostic on stderr.
+Check RAM, model compatibility and server flags if startup fails. Readiness
+and completion socket inactivity each have a 300-second timeout. A failed
+shell redirection may leave an empty report.
+
+## Reading the measurements
+
+- Each case starts a fresh single-slot server on IPv4 loopback and shuts it
+  down afterward. The short prompt asks for Python memory tips. The long one
+  prepends 100 numbered observations. Both are raw text in `fit.py`. Input
+  token counts come from the server. Context truncation fails the run.
+- TTFT starts just before the HTTP request and ends at receipt of the first
+  streamed token ID, including connection and prompt processing. Model loading,
+  startup warmup and hashing are excluded.
+- Output tokens/s is the server's decode rate from `timings.predicted_per_second`.
+  Check `output_tokens` for the actual count. Greedy generation requests 64
+  tokens with EOS ignored, so generated text may be unnatural. Text is discarded.
+- Peak RSS is the server process's Linux VmHWM at completion, including
+  loading, warmup and resident mapped pages. It excludes other processes,
+  GPU memory and swapped pages. Host RAM and CPU counts can exceed container
+  limits. Leave headroom for the OS and other workloads.
+- One observation per case cannot establish sustained throughput or guarantee
+  fit. Hashing can warm the filesystem cache. Repeat under comparable load,
+  using the same runtime build, model hash and settings. Runtime defaults
+  beyond the explicit options can vary. Older servers without streamed IDs
+  or final timing fields may fail. No real-model numbers are bundled.
+
+## License
+
+MIT covers the original code and fixtures here. No runtime or model is
+redistributed. Retain the applicable upstream licenses and notices for any
+runtime or weights you distribute separately.

@@ -1,0 +1,223 @@
+"""Local Model Fit Check. Run with --mock or --model FILE."""
+import argparse
+import hashlib
+import http.client
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import socket
+from statistics import median
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import closing, contextmanager
+
+QUESTION = "List practical ways to reduce the memory usage of a Python program."
+PROMPTS = {
+    "short": QUESTION,
+    "long": "".join(
+        f"Observation {i}: The worker keeps a copy of every record in memory.\n"
+        for i in range(100)
+    ) + QUESTION,
+}
+OPTIONS = dict(stream=True, return_tokens=True, n_predict=64, temperature=0,
+               seed=42, cache_prompt=False, ignore_eos=True)
+HOST = "127.0.0.1"
+SERVER_ENV = {k: v for k, v in os.environ.items() if not k.startswith("LLAMA_ARG_")}
+CONTEXT = 4096
+
+
+def positive(value, name):
+    if type(value) is not int or value < 1:
+        raise ValueError(f"Missing or invalid {name}")
+    return value
+
+
+def measure(events):
+    """Consume (elapsed nanoseconds, native completion event) pairs."""
+    first = None
+    for elapsed, event in events:
+        if not isinstance(event, dict) or "error" in event:
+            raise ValueError("Invalid completion event or server error")
+        if event.get("stop") is True:
+            if event.get("truncated"):
+                raise ValueError("Context truncated")
+            if first is None:
+                raise ValueError("No streamed token IDs")
+            timings = event.get("timings") or {}
+            rate = timings.get("predicted_per_second")
+            if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+                raise ValueError("Invalid decode rate")
+            count = positive(timings.get("predicted_n"), "output count")
+            prompt = positive(event.get("tokens_evaluated"), "prompt count")
+            return dict(prompt_tokens=prompt, output_tokens=count,
+                        ttft_ms=round(first / 1e6, 3), output_tokens_s=round(rate, 3))
+        if first is None and event.get("tokens"):
+            first = elapsed
+    raise ValueError("Incomplete completion stream")
+
+
+def stream(port, prompt):
+    body = json.dumps(dict(OPTIONS, prompt=prompt))
+    client = http.client.HTTPConnection(HOST, port, timeout=300)
+    try:
+        start = time.perf_counter_ns()
+        client.request("POST", "/completion", body, {"Content-Type": "application/json"})
+        response = client.getresponse()
+        if response.status != 200:
+            raise ValueError(f"Completion HTTP {response.status}")
+        for line in response:
+            elapsed = time.perf_counter_ns() - start
+            if line.startswith(b"data:"):
+                payload = line[5:].strip()
+                if payload == b"[DONE]":
+                    break
+                yield elapsed, json.loads(payload)
+    finally:
+        client.close()
+
+
+def proc_field(path, field):
+    for line in Path(path).read_text().splitlines():
+        key, _, value = line.partition(":")
+        if key.strip() == field:
+            return value.strip()
+    raise ValueError(f"Missing {field} in {path}")
+
+
+def memory_mib(path, field):
+    amount, unit = proc_field(path, field).split()
+    if unit != "kB":
+        raise ValueError("Unexpected procfs memory units")
+    return round(positive(int(amount), field) / 1024, 2)
+
+
+@contextmanager
+def server(args):
+    with socket.socket() as sock:
+        sock.bind((HOST, 0))
+        port = sock.getsockname()[1]
+    cmd = [args.server, "-m", str(args.model.resolve()), "--host", HOST,
+           "--port", str(port), "-c", str(CONTEXT), "-t", str(args.threads),
+           "-ngl", "0", "-np", "1", "--device", "none"]
+    with tempfile.TemporaryFile() as log:
+        process = subprocess.Popen(cmd, env=SERVER_ENV, stdout=log, stderr=log)
+        try:
+            deadline = time.monotonic() + 300
+            while time.monotonic() < deadline:
+                if process.poll() is not None:
+                    log.seek(max(0, log.tell() - 1200))
+                    raise ValueError("Server exited. " + log.read().decode(errors="replace"))
+                client = http.client.HTTPConnection(HOST, port, timeout=2)
+                try:
+                    client.request("GET", "/health")
+                    if client.getresponse().status == 200:
+                        break
+                except (OSError, http.client.HTTPException):
+                    pass
+                finally:
+                    client.close()
+                time.sleep(0.2)
+            else:
+                raise ValueError("Server readiness timed out")
+            yield port, process.pid
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+
+
+def live_case(args, prompt):
+    with server(args) as (port, pid):
+        with closing(stream(port, prompt)) as events:
+            result = measure(events)
+        result["peak_rss_mib"] = memory_mib(f"/proc/{pid}/status", "VmHWM")
+        return result
+
+
+def mock_stream(delay, size, rate):
+    yield 0, {"tokens": [], "stop": False}
+    for i in range(64):
+        yield delay * 1000000 + round(i * 1e9 / rate), {"tokens": [i], "stop": False}
+    yield delay * 1000000 + round(64e9 / rate), {
+        "stop": True, "tokens_evaluated": size, "truncated": False,
+        "timings": {"predicted_n": 64, "predicted_per_second": rate}}
+
+
+def benchmark(args):
+    if args.mock:
+        hardware = dict(cpu="fictional CPU", logical_cpus=8, ram_mib=8192, os="fixture")
+        model = dict(file="synthetic.gguf", quantization="fictional")
+        version = "mock transport"
+    else:
+        if sys.platform != "linux":
+            raise ValueError("Real measurements require Linux procfs")
+        with args.model.open("rb") as f:
+            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        model = dict(file=args.model.name, sha256=digest, quantization=args.quant)
+        version = subprocess.check_output([args.server, "--version"],
+                                          env=SERVER_ENV, stderr=subprocess.STDOUT, timeout=15).decode().strip()
+        hardware = dict(cpu=proc_field("/proc/cpuinfo", "model name"),
+                        logical_cpus=os.cpu_count(), ram_mib=memory_mib("/proc/meminfo", "MemTotal"),
+                        os=f"Linux {platform.release()} {platform.machine()}")
+    rows = []
+    mode = "MOCK - synthetic data only" if args.mock else "live"
+    for run in range(1, args.runs + 1):
+        for case, prompt in PROMPTS.items():
+            if args.mock:
+                delay, size, rate, rss = {"short": (50, 14, 32, 1024),
+                                          "long": (640, 1514, 25, 1184)}[case]
+                result = measure(mock_stream(delay, size, rate))
+                result["peak_rss_mib"] = rss
+            else:
+                result = live_case(args, prompt)
+            rows.append(dict(run=run, mode=mode, case=case, prompt_chars=len(prompt), **result))
+    return dict(mode=mode,
+                runtime="llama.cpp llama-server", version=version, hardware=hardware,
+                model=model, settings=dict(device="CPU", gpu_layers=0, parallel=1,
+                                           threads=args.threads, context=CONTEXT, **OPTIONS),
+                results=rows, summary=summarize(rows, mode))
+
+
+def summarize(rows, mode):
+    summary = []
+    for case in PROMPTS:
+        group = [row for row in rows if row["case"] == case]
+        summary.append(dict(
+            mode=mode, case=case, runs=len(group),
+            median_ttft_ms=median(row["ttft_ms"] for row in group),
+            median_output_tokens_s=median(row["output_tokens_s"] for row in group),
+            max_peak_rss_mib=max(row["peak_rss_mib"] for row in group)))
+    return summary
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--mock", action="store_true", help="synthetic offline sample")
+    mode.add_argument("--model", type=Path, help="local GGUF file")
+    parser.add_argument("--quant", help="model quantization label, required for live runs")
+    parser.add_argument("--server", default="llama-server", help="llama-server executable")
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--runs", type=int, default=1,
+                        help="number of short/long pairs (default 1)")
+    args = parser.parse_args()
+    if args.runs < 1:
+        parser.error("--runs must be positive")
+    if args.threads < 1 or (args.model and not (args.quant or "").strip()):
+        parser.error("Use positive --threads and provide --quant for live runs")
+    try:
+        print(json.dumps(benchmark(args), indent=2, allow_nan=False))
+    except (OSError, ValueError, subprocess.SubprocessError, http.client.HTTPException) as exc:
+        parser.exit(1, f"Benchmark failed: {exc}\n")
+
+
+if __name__ == "__main__":
+    main()

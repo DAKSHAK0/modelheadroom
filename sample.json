@@ -1,0 +1,71 @@
+{
+  "mode": "MOCK - synthetic data only",
+  "runtime": "llama.cpp llama-server",
+  "version": "mock transport",
+  "hardware": {
+    "cpu": "fictional CPU",
+    "logical_cpus": 8,
+    "ram_mib": 8192,
+    "os": "fixture"
+  },
+  "model": {
+    "file": "synthetic.gguf",
+    "quantization": "fictional"
+  },
+  "settings": {
+    "device": "CPU",
+    "gpu_layers": 0,
+    "parallel": 1,
+    "threads": 4,
+    "context": 4096,
+    "stream": true,
+    "return_tokens": true,
+    "n_predict": 64,
+    "temperature": 0,
+    "seed": 42,
+    "cache_prompt": false,
+    "ignore_eos": true
+  },
+  "results": [
+    {
+      "run": 1,
+      "mode": "MOCK - synthetic data only",
+      "case": "short",
+      "prompt_chars": 67,
+      "prompt_tokens": 14,
+      "output_tokens": 64,
+      "ttft_ms": 50.0,
+      "output_tokens_s": 32,
+      "peak_rss_mib": 1024
+    },
+    {
+      "run": 1,
+      "mode": "MOCK - synthetic data only",
+      "case": "long",
+      "prompt_chars": 6757,
+      "prompt_tokens": 1514,
+      "output_tokens": 64,
+      "ttft_ms": 640.0,
+      "output_tokens_s": 25,
+      "peak_rss_mib": 1184
+    }
+  ],
+  "summary": [
+    {
+      "mode": "MOCK - synthetic data only",
+      "case": "short",
+      "runs": 1,
+      "median_ttft_ms": 50.0,
+      "median_output_tokens_s": 32,
+      "max_peak_rss_mib": 1024
+    },
+    {
+      "mode": "MOCK - synthetic data only",
+      "case": "long",
+      "runs": 1,
+      "median_ttft_ms": 640.0,
+      "median_output_tokens_s": 25,
+      "max_peak_rss_mib": 1184
+    }
+  ]
+}
