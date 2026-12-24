@@ -1,11 +1,13 @@
 """Local Model Fit Check. Run with --mock or --model FILE."""
 import argparse
+from fractions import Fraction
 import hashlib
 import http.client
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import socket
@@ -225,21 +227,54 @@ def verify_smoke(reference, executable_hash, model_hash, quant):
         raise ValueError("Smoke quantization label mismatch")
 
 
+def effective_cpu_max(chain):
+    """Return the tightest visible bandwidth pair, keeping the first on ties."""
+    if not isinstance(chain, list) or not chain:
+        raise ValueError("Invalid cpu_max_chain")
+    best, bandwidth = chain[0], None
+    for index, pair in enumerate(chain):
+        if not isinstance(pair, str) or not re.fullmatch(r"(max|[1-9][0-9]*) [1-9][0-9]*", pair):
+            raise ValueError(f"Invalid hardware.cpu_max_chain[{index}]")
+        quota, period = pair.split()
+        if quota != "max":
+            ratio = Fraction(int(quota), int(period))
+            if bandwidth is None or ratio < bandwidth:
+                best, bandwidth = pair, ratio
+    return best
+
+
+def cpu_max_chain(root, membership):
+    """Read only canonical v2 paths, retaining values without group names."""
+    lines = membership.read_text(encoding="utf-8").splitlines()
+    if len(lines) != 1 or not lines[0].startswith("0::/"):
+        raise ValueError("Ambiguous cgroup membership")
+    path = lines[0][4:]
+    parts = path.split("/") if path else []
+    chain = []
+    group = root
+    for part in [None, *parts]:
+        if part is not None:
+            if part in ("", ".", "..") or part.endswith(" (deleted)"):
+                raise ValueError("Invalid cgroup membership")
+            group = group / part
+        limit = group / "cpu.max"
+        if group.is_symlink() or limit.is_symlink() or not limit.is_file():
+            raise ValueError("Missing or ambiguous cpu.max")
+        chain.append(limit.read_text(encoding="ascii").removesuffix("\n"))
+    return chain
+
+
 def cpu_limits(root=Path("/sys/fs/cgroup"), membership=Path("/proc/self/cgroup")):
-    # Avoid guessing a nested group's quota or recording cgroup paths.
     try:
         affinity = len(os.sched_getaffinity(0))
     except OSError:
         affinity = None
-    quota = None
     try:
-        if b"0::/" in membership.read_bytes().splitlines():
-            limit, period = (root / "cpu.max").read_text().split()
-            if int(period) > 0 and (limit == "max" or int(limit) > 0):
-                quota = f"{limit} {period}"
+        chain = cpu_max_chain(root, membership)
+        quota = effective_cpu_max(chain)
     except (OSError, ValueError):
-        pass
-    return dict(affinity_cpus=affinity, cpu_max=quota)
+        chain = quota = None
+    return dict(affinity_cpus=affinity, cpu_max=quota, cpu_max_chain=chain)
 
 
 def prompt_hash(prompt):

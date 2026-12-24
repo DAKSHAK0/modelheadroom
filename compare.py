@@ -2,7 +2,6 @@
 import argparse
 import json
 from pathlib import Path
-import re
 import sys
 
 import fit
@@ -33,7 +32,10 @@ def metadata(report):
     for key, value in fields.items():
         check(isinstance(value, str) and value.strip(), key)
     fields["settings.threads"] = threads
-    check(re.fullmatch(r"(max|[1-9][0-9]*) [1-9][0-9]*", hw["cpu_max"]), "cpu_max")
+    # Earlier reports only recorded a non-null quota for root membership.
+    chain = hw.get("cpu_max_chain", [hw["cpu_max"]])
+    check(fit.effective_cpu_max(chain) == hw["cpu_max"], "cpu_max_chain")
+    fields["hardware.cpu_max_chain"] = chain
     for key in ("logical_cpus", "affinity_cpus"):
         fields[f"hardware.{key}"] = fit.positive(hw[key], key)
     check(type(hw["ram_mib"]) in (int, float) and 0 < hw["ram_mib"] <= sys.float_info.max, "RAM")

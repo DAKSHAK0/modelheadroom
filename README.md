@@ -15,7 +15,7 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect 21 passing tests on Linux.
+A successful comparison is silent. Expect 23 passing tests on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -136,10 +136,19 @@ python3 compare.py before.json after.json
 
 The check uses this checkout’s smoke manifest, settings and UTF-8 prompt
 hashes. It checks every repetition. Live reports record CPU affinity count
-and the visible cgroup v2 `cpu.max` value (quota and period in microseconds).
-For example, `400000 100000` allows four CPUs of time per period. `max`
-indicates no quota at that level. Nested groups or unavailable data produce
-`null` and prevent a match. Hidden parent limits can still apply.
+separately from cgroup v2 bandwidth. `hardware.cpu_max_chain` lists the
+visible `cpu.max` pairs from the mounted root to the process, without names
+or paths. `cpu_max` retains the pair with the smallest quota divided by period
+(both in microseconds), taking the first on ties. For example, a parent
+with `50000 100000` caps an unlimited child at half a CPU on average.
+If every level says `max`, there is no visible bandwidth cap.
+
+The checker compares the whole chain, including periods. Older reports
+with a known root quota count as a single level. Ambiguous membership or a
+missing, unreadable or invalid level yields `null` and prevents a match.
+This includes systems where the hierarchy root has no `cpu.max` file.
+Hidden ancestors, shared parent budgets and competing workloads can reduce
+available CPU time further.
 
 JSON is editable. This checks recorded metadata only. It cannot authenticate
 a run, measure contention, identify a machine or establish cross-host

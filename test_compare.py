@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import compare
 import fit
@@ -60,6 +61,15 @@ class ComparisonTests(unittest.TestCase):
             check(1, "settings.threads")
             check(1, "affinity_cpus")
             report = synthetic_report()
+            report["hardware"]["cpu_max_chain"] = ["400000 100000"]
+            check(0, "Recorded inputs match")
+            report["hardware"]["cpu_max_chain"] = ["400000 100000", "max 100000"]
+            check(1, "hardware.cpu_max_chain")
+            report["hardware"]["cpu_max_chain"] = ["200000 100000", "400000 100000"]
+            check(2, "cpu_max_chain")
+            report["hardware"]["cpu_max_chain"] = None
+            check(2, "cpu_max_chain")
+            report = synthetic_report()
             del report["hardware"]["cpu_max"]
             check(2, "missing field")
             report["hardware"]["cpu_max"] = "200000 100000"
@@ -85,7 +95,8 @@ class ComparisonTests(unittest.TestCase):
                 compare.metadata(report)
 
     @unittest.skipUnless(sys.platform == "linux", "requires CPU affinity")
-    def test_cpu_quota(self):
+    @patch("fit.os.sched_getaffinity", return_value={0, 1})
+    def test_cpu_quota(self, affinity):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             member = root / "membership"
@@ -97,3 +108,65 @@ class ComparisonTests(unittest.TestCase):
             member.write_text("0::/nested\n")
             (root / "cpu.max").write_text("max 100000")
             self.assertIsNone(fit.cpu_limits(root, member)["cpu_max"])
+
+    @unittest.skipUnless(sys.platform == "linux", "requires CPU affinity")
+    @patch("fit.os.sched_getaffinity", return_value={0, 1})
+    def test_nested_bandwidth(self, affinity):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            parent = root / "pool"
+            leaf = parent / "worker"
+            leaf.mkdir(parents=True)
+            member = root / "membership"
+            member.write_text("0::/pool/worker\n")
+            unlimited = "max 100000"
+            for chain, expected in [
+                ([unlimited, "50000 100000", unlimited], "50000 100000"),
+                (["80000 200000", "50000 100000", "60000 100000"], "80000 200000"),
+                ([unlimited, "999999 1000000", "999998 999999"], "999998 999999"),
+                ([unlimited, "50000 100000", "100000 200000"], "50000 100000"),
+                ([unlimited] * 3, unlimited),
+            ]:
+                with self.subTest(chain=chain):
+                    for folder, pair in zip((root, parent, leaf), chain):
+                        (folder / "cpu.max").write_text(pair + "\n")
+                    self.assertEqual(fit.cpu_limits(root, member), dict(
+                        affinity_cpus=2, cpu_max=expected, cpu_max_chain=chain))
+
+    @unittest.skipUnless(sys.platform == "linux", "requires CPU affinity")
+    @patch("fit.os.sched_getaffinity", return_value={0})
+    def test_ambiguous_bandwidth(self, affinity):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            member = root / "membership"
+            parent = root / "pool"
+            leaf = parent / "worker"
+            leaf.mkdir(parents=True)
+            unknown = dict(affinity_cpus=1, cpu_max=None, cpu_max_chain=None)
+            for folder in (parent, leaf):
+                (folder / "cpu.max").write_text("max 100000")
+            member.write_text("0::/pool/worker")
+            self.assertEqual(fit.cpu_limits(root, member), unknown)  # Missing root
+            (root / "cpu.max").write_text("max 100000")
+            (root / "alias").symlink_to(parent)
+            for path in ("0::/\n0::/pool", "0::/pool/../pool", "0::/alias/worker",
+                         "0:://pool", "0::/pool/.", "0::/pool (deleted)"):
+                member.write_text(path)
+                self.assertEqual(fit.cpu_limits(root, member), unknown)
+            member.write_text("0::/pool/worker")
+            read = Path.read_text
+
+            def deny_parent(path, *args, **kwargs):
+                if path == parent / "cpu.max":
+                    raise PermissionError
+                return read(path, *args, **kwargs)
+
+            with patch.object(Path, "read_text", deny_parent):
+                self.assertEqual(fit.cpu_limits(root, member), unknown)
+            for malformed in ("0 100000", "max 0", "max\n100000", "bad", "1_000 100000"):
+                (parent / "cpu.max").write_text(malformed)
+                self.assertEqual(fit.cpu_limits(root, member), unknown)
+            (parent / "cpu.max").unlink()
+            self.assertEqual(fit.cpu_limits(root, member), unknown)
+            (parent / "cpu.max").symlink_to(leaf / "cpu.max")
+            self.assertEqual(fit.cpu_limits(root, member), unknown)
