@@ -1,6 +1,7 @@
 """Check recorded inputs of two verified smoke reports without running inference."""
 import argparse
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -63,16 +64,42 @@ def metadata(report):
             value = row[metric]
             check(type(value) in (int, float) and 0 < value <= sys.float_info.max, metric)
     check(report["summary"] == fit.summarize(rows, "live"), "summary")
+    for row in report["summary"]:
+        for key in ("runs", "median_ttft_ms", "median_output_tokens_s", "max_peak_rss_mib"):
+            check(type(row[key]) in (int, float) and 0 < row[key] <= sys.float_info.max, key)
     return fields
+
+
+def delta_table(before, after):
+    """Format only validated summaries. Build all rows before emitting output."""
+    lines = [f"Median per prompt. Runs per report: {before[0]['runs']}. Delta = after - before.",
+             f"{'Prompt':<8}{'Metric':<13}{'Before':>13}{'After':>13}{'Delta':>13}{'Change':>11}"]
+    for baseline, candidate in zip(before, after, strict=True):
+        for key, unit in (("median_output_tokens_s", "tokens/s"), ("median_ttft_ms", "TTFT (ms)")):
+            old, new = baseline[key], candidate[key]
+            change = new - old
+            percent = change / old * 100
+            check(math.isfinite(percent), f"{key} percentage")
+            lines.append(f"{baseline['case']:<8}{unit:<13}{old:13.4f}{new:13.4f}"
+                         f"{change:+13.4f}{percent:+10.2f}%")
+    lines.append("Higher tokens/s and lower time to first token (TTFT) are favorable.")
+    return "\n".join(lines)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reports", nargs=2, type=Path, metavar="REPORT")
+    parser.add_argument("--deltas", action="store_true",
+                        help="show changes in median tokens/s and TTFT from first report to second")
+    args = parser.parse_args()
     records = []
-    for number, path in enumerate(parser.parse_args().reports, 1):
+    summaries = []
+    for number, path in enumerate(args.reports, 1):
         try:
-            records.append(metadata(json.loads(path.read_text(encoding="utf-8"))))
+            report = json.loads(path.read_text(encoding="utf-8"))
+            records.append(metadata(report))
+            if args.deltas:
+                summaries.append(report["summary"])
         except KeyError as exc:
             parser.exit(2, f"Cannot check report {number}: missing field {exc}\n")
         except (OSError, ValueError, TypeError, OverflowError) as exc:
@@ -81,7 +108,13 @@ def main():
     differences = [key for key in left if left[key] != right[key]]
     if differences:
         parser.exit(1, "Recorded fields differ: " + ", ".join(differences) + "\n")
-    print("Recorded inputs match. Confirm the same machine and similar load before comparing.")
+    message = "Recorded inputs match. Confirm the same machine and similar load before comparing."
+    if args.deltas:
+        try:
+            message += "\n" + delta_table(*summaries)
+        except (ValueError, OverflowError) as exc:
+            parser.exit(2, f"Cannot calculate deltas: {exc}\n")
+    print(message)
 
 
 if __name__ == "__main__":

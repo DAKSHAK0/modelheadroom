@@ -15,7 +15,7 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect 23 passing tests on Linux.
+A successful comparison is silent. Expect 24 passing tests on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -115,16 +115,31 @@ Every live report includes `server_sha256` for the executable, `model.sha256`
 for the weights and `smoke_inputs_verified`. A false value means the optional
 check was skipped. The mock sample contains no live fingerprints.
 
-## Check two saved smoke reports
+## Compare two saved smoke reports
 
-Save two successful runs of the verified command above on the same machine
-by appending `> before.json` and `> after.json` respectively. Use the same
-`--runs` value for both. The checker reads JSON locally without launching
-a server or changing either file.
+After verifying and extracting the files above, collect two reports on the
+same machine under similar load. Skip the loop if you already have matching
+reports. Only the loop runs inference.
 
 ```sh
+(
+set -e
+for name in before after; do
+  python3 fit.py --model ../smoke/model.gguf --quant Q4_K_M --threads 4 \
+    --server ../smoke/llama-b13700/llama-server --verify-smoke --runs 3 \
+    > "$name.json"
+done
 python3 compare.py before.json after.json
+python3 compare.py --deltas before.json after.json
+)
 ```
+
+The default checks compatibility only. `--deltas` adds a table for matching
+reports. Each short and long row compares the two medians, with the first
+file as baseline. Delta is after minus before. Percent change is 100 times
+delta divided by before. For example, 20 to 25 tokens/s is +25%, while
+100 to 80 ms TTFT is −20%. Both are favorable. These numbers illustrate
+the calculation. A difference alone does not establish a regression.
 
 - **Exit 0** means recorded inputs match. Compare the short and long summary
   rows separately after confirming similar load on the same machine.

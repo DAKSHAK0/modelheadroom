@@ -77,6 +77,41 @@ class ComparisonTests(unittest.TestCase):
             report["hardware"]["cpu_max"] = None
             check(2, "cpu_max")
 
+    def test_deltas_cli(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp, "baseline"), Path(tmp, "candidate")
+            baseline = synthetic_report()
+            candidate = copy.deepcopy(baseline)
+            candidate["results"][0]["ttft_ms"] = 4
+            candidate["results"][1]["output_tokens_s"] = 10
+            candidate["summary"] = fit.summarize(candidate["results"], "live")
+            a.write_text(json.dumps(baseline))
+
+            def run(*options):
+                b.write_text(json.dumps(candidate))
+                return subprocess.run([sys.executable, "compare.py", *options, a, b],
+                                      capture_output=True, text=True, timeout=10)
+
+            plain = run()
+            self.assertEqual(plain.returncode, 0)
+            self.assertEqual(len(plain.stdout.splitlines()), 1)
+            result = run("--deltas")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = [line.split() for line in result.stdout.splitlines()
+                    if line.startswith(("short", "long"))]
+            self.assertEqual([row[-4:] for row in rows], [
+                ["20.0000", "20.0000", "+0.0000", "+0.00%"],
+                ["1.5000", "3.0000", "+1.5000", "+100.00%"],
+                ["20.0000", "15.0000", "-5.0000", "-25.00%"],
+                ["1.5000", "1.5000", "+0.0000", "+0.00%"]])
+            candidate["settings"]["threads"] = 2
+            mismatch = run("--deltas")
+            self.assertEqual((mismatch.returncode, mismatch.stdout), (1, ""))
+            candidate["settings"]["threads"] = 4
+            candidate["summary"][1]["runs"] = 99
+            stale = run("--deltas")
+            self.assertEqual((stale.returncode, stale.stdout), (2, ""))
+
     def test_reject_incomplete_or_changed_inputs(self):
         original = synthetic_report()
         for path, value in [
