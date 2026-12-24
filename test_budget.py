@@ -65,6 +65,63 @@ class BudgetTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "duplicate key"):
                 compare.read_report(path)
 
+    def json_budget(self, raw, expected, rss="123"):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "private-report.json")
+            if raw is not None:
+                path.write_text(raw)
+            result = subprocess.run(
+                [sys.executable, "budget.py", "--json", path,
+                 "--max-rss-mib", rss, "--max-ttft-ms", "2"],
+                capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, expected)
+            if rss == "0":
+                self.assertEqual(result.stdout, "")
+                self.assertIn("positive finite", result.stderr)
+                return
+            self.assertEqual(result.stderr, "")
+            self.assertNotIn(path.name, result.stdout)
+            data = json.loads(result.stdout)
+            self.assertEqual(data["schema_version"], 1)
+            self.assertEqual(data["exit_code"], result.returncode)
+            return data
+
+    def test_json_measured_verdicts(self):
+        report = synthetic_report()
+        data = self.json_budget(json.dumps(report), 0)
+        self.assertEqual((data["mode"], data["verdict"], data["runs"]),
+                         ("live", "within_budget", 2))
+        self.assertIs(data["smoke_inputs_verified"], True)
+        self.assertIsNone(data["reason"])
+        self.assertFalse(any(m["exceeded"] for m in data["metrics"].values()))
+
+        report["smoke_inputs_verified"] = False
+        report["results"][3]["ttft_ms"] = 2.001
+        report["summary"] = fit.summarize(report["results"], "live")
+        data = self.json_budget(json.dumps(report), 1)
+        self.assertEqual(data["verdict"], "over_budget")
+        self.assertIs(data["smoke_inputs_verified"], False)
+        self.assertEqual(data["metrics"]["ttft_ms"], dict(
+            observed=2.001, limit=2, exceeded=True, run=2, case="long"))
+        self.assertIs(data["metrics"]["peak_rss_mib"]["exceeded"], False)
+
+    def test_json_insufficient_data(self):
+        report = synthetic_report()
+        report["results"][0]["peak_rss_mib"] = 999
+        report["results"].pop()
+        for raw, reason in [(Path("sample.json").read_text(), "mock_report"),
+                            (json.dumps(report), "invalid_report"), ("{", "invalid_report"),
+                            (None, "unreadable_input")]:
+            with self.subTest(reason=reason):
+                data = self.json_budget(raw, 2)
+                self.assertEqual(data["verdict"], "insufficient_data")
+                self.assertEqual(data["reason"], reason)
+                self.assertEqual(data["mode"], "mock" if reason == "mock_report" else None)
+                self.assertEqual(data["metrics"], {})
+                self.assertIsNone(data["smoke_inputs_verified"])
+                self.assertIsNone(data["runs"])
+        self.json_budget(None, 2, rss="0")
+
     def test_bad_thresholds(self):
         for bad in ("0", "-1", "nan", "inf"):
             self.check_budget(synthetic_report(), 2, "positive finite", ttft=bad)

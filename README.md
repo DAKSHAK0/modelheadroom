@@ -20,7 +20,7 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect 30 passing tests on Linux.
+A successful comparison is silent. Expect 32 passing tests on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -215,6 +215,39 @@ uses observed measurements only. The two-report checker still requires pinned
 inputs and known CPU constraints. Reserve memory for the OS and other apps.
 Server RSS excludes other processes, and TTFT excludes server startup. These
 thresholds do not enforce resource limits or predict performance on other hardware.
+
+### Use the budget check in local CI
+
+After the before/after demo, save a JSON verdict and preserve the command’s
+exit status. Substitute `sample.json` for `after.json` to exercise the mock
+refusal offline. It should return 2, even with generous limits.
+
+```sh
+(
+  status=0
+  python3 budget.py --json after.json --max-rss-mib 512 --max-ttft-ms 12000 \
+    > budget.json || status=$?
+  cat budget.json
+  exit "$status"
+)
+```
+
+With valid arguments, `--json` writes one object to stdout. Schema version 1
+uses `exit_code` and `verdict` together.
+
+| Exit | JSON verdict | Data |
+| --- | --- | --- |
+| 0 | `within_budget` | Both measured maxima meet their ceilings. |
+| 1 | `over_budget` | At least one measured maximum exceeds its ceiling. |
+| 2 | `insufficient_data` | Empty `metrics` and reason `mock_report`, `invalid_report` or `unreadable_input`. |
+
+For validated live reports, `metrics.peak_rss_mib` and `metrics.ttft_ms`
+each contain `observed`, `limit`, `exceeded`, `run` and `case`.
+`smoke_inputs_verified` records whether pinned inputs were checked.
+A local unpinned run has `mode: live` and a false verification flag.
+Mock reports have `mode: mock`. Other rejected reports have null mode.
+No JSON file can authenticate a measurement. Only use trusted reports.
+Invalid command arguments still exit 2 with usage on stderr and no JSON.
 
 ## Reading the measurements
 
