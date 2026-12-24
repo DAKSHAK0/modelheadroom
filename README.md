@@ -1,8 +1,13 @@
 # Modelheadroom · Local Model Fit Check
 
-Compare short and long prompts on one local GGUF with the CPU backend of
-[llama.cpp](https://github.com/ggml-org/llama.cpp). A single Python script
-writes a JSON report to stdout. No packages, accounts or model downloads.
+Check whether a local GGUF stayed within your memory and first-token latency
+budgets on short and long prompts, then compare matching CPU runs.
+
+[llama-bench](https://github.com/ggml-org/llama.cpp/blob/master/tools/llama-bench/README.md)
+reports throughput for workloads such as prompt processing and token generation.
+Modelheadroom asks a laptop-specific question using the llama.cpp CPU server.
+Did every measured request on this laptop stay under both of my limits?
+The Python tools use the standard library and never download a model.
 
 ## Quickstart
 
@@ -15,7 +20,7 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect 24 passing tests on Linux.
+A successful comparison is silent. Expect 29 passing tests on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -168,6 +173,34 @@ available CPU time further.
 JSON is editable. This checks recorded metadata only. It cannot authenticate
 a run, measure contention, identify a machine or establish cross-host
 comparability. No performance thresholds are applied.
+
+## Check a laptop budget
+
+Use one saved live report, either `live.json` from your own GGUF or a verified
+smoke report. For example, after the before/after demo, check the candidate
+against a 512 MiB server budget and a 12-second first-token limit.
+
+```sh
+python3 budget.py after.json --max-rss-mib 512 --max-ttft-ms 12000
+```
+
+Both limits are required, positive and inclusive. The command reads the file
+without running inference. It shows which run and prompt had the highest
+server RSS and which had the slowest first token. These can be different
+requests. A single slow request can exceed the budget even if the median passes.
+
+| Exit | Verdict | Meaning |
+| --- | --- | --- |
+| 0 | WITHIN BUDGET | Every measured request was within both limits. |
+| 1 | OVER BUDGET | At least one measured value exceeded its limit. |
+| 2 | INSUFFICIENT DATA | Mock, incomplete, invalid or inconsistent report. See stderr. |
+
+Local inputs are labeled unverified unless checked against the smoke pins.
+A single report can be assessed with unknown CPU quota because this verdict
+uses observed measurements only. The two-report checker still requires pinned
+inputs and known CPU constraints. Reserve memory for the OS and other apps.
+Server RSS excludes other processes, and TTFT excludes server startup. These
+thresholds do not enforce resource limits or predict performance on other hardware.
 
 ## Reading the measurements
 
