@@ -112,7 +112,7 @@ def memory_mib(path, field):
 
 
 @contextmanager
-def server(args):
+def server(args, label):
     with socket.socket() as sock:
         sock.bind((HOST, 0))
         port = sock.getsockname()[1]
@@ -122,23 +122,23 @@ def server(args):
     with tempfile.TemporaryFile() as log:
         process = subprocess.Popen(cmd, env=SERVER_ENV, stdout=log, stderr=log)
         try:
-            deadline = time.monotonic() + 300
-            while time.monotonic() < deadline:
-                if process.poll() is not None:
-                    log.seek(max(0, log.tell() - 1200))
-                    raise ValueError("Server exited. " + log.read().decode(errors="replace"))
-                client = http.client.HTTPConnection(HOST, port, timeout=2)
-                try:
-                    client.request("GET", "/health")
-                    if client.getresponse().status == 200:
-                        break
-                except (OSError, http.client.HTTPException):
-                    pass
-                finally:
-                    client.close()
-                time.sleep(0.2)
-            else:
-                raise ValueError("Server readiness timed out")
+            message = (f"{label} server readiness timed out after {args.readiness_timeout}s "
+                       "(adjust --readiness-timeout)")
+            with deadline(args.readiness_timeout, message):
+                while True:
+                    if process.poll() is not None:
+                        log.seek(max(0, log.tell() - 1200))
+                        raise ValueError("Server exited. " + log.read().decode(errors="replace"))
+                    client = http.client.HTTPConnection(HOST, port, timeout=2)
+                    try:
+                        client.request("GET", "/health")
+                        if client.getresponse().status == 200:
+                            break
+                    except (OSError, http.client.HTTPException):
+                        pass
+                    finally:
+                        client.close()
+                    time.sleep(0.2)
             yield port, process.pid
         finally:
             if process.poll() is None:
@@ -151,30 +151,35 @@ def server(args):
 
 
 @contextmanager
-def completion_deadline(seconds, label):
+def deadline(seconds, message):
     # Live runs are Linux CLI only. Interrupt even a blocking partial line read.
     def expired(signum, frame):
-        raise ValueError(f"{label} exceeded the {seconds}s completion deadline "
-                         "(adjust --completion-timeout)")
+        raise ValueError(message)
 
     if signal.getitimer(signal.ITIMER_REAL)[0]:
-        raise ValueError("Cannot start completion deadline with an active real-time timer")
+        raise ValueError("Cannot start deadline with an active real-time timer")
     previous = signal.signal(signal.SIGALRM, expired)
     try:
+        end = time.monotonic() + seconds
         signal.setitimer(signal.ITIMER_REAL, seconds)
         yield
-    except TimeoutError as exc:
-        raise ValueError(f"{label} completion socket timed out") from exc
+        if time.monotonic() >= end:
+            raise ValueError(message)
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
 
 
 def live_case(args, prompt, label):
-    with server(args) as (port, pid):
+    with server(args, label) as (port, pid):
+        message = (f"{label} exceeded the {args.completion_timeout}s completion deadline "
+                   "(adjust --completion-timeout)")
         with closing(stream(port, prompt)) as events:
-            with completion_deadline(args.completion_timeout, label):
-                result = measure(events)
+            try:
+                with deadline(args.completion_timeout, message):
+                    result = measure(events)
+            except TimeoutError as exc:
+                raise ValueError(f"{label} completion socket timed out") from exc
         result["peak_rss_mib"] = memory_mib(f"/proc/{pid}/status", "VmHWM")
         return result
 
@@ -292,9 +297,13 @@ def main():
                         help="number of short/long pairs (default 1)")
     parser.add_argument("--verify-smoke", action="store_true",
                         help="require the documented CPU smoke binaries and quantization")
+    parser.add_argument("--readiness-timeout", type=int, default=300, metavar="SECONDS",
+                        help="total time for each server to become ready (default 300 seconds)")
     parser.add_argument("--completion-timeout", type=int, default=900, metavar="SECONDS",
                         help="total time allowed per live completion (default 900 seconds)")
     args = parser.parse_args()
+    if not 1 <= args.readiness_timeout <= 2147483647:
+        parser.error("--readiness-timeout must be a positive 32-bit integer")
     if not 1 <= args.completion_timeout <= 2147483647:
         parser.error("--completion-timeout must be a positive 32-bit integer")
     if args.verify_smoke and args.mock:

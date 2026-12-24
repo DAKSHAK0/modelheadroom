@@ -15,7 +15,7 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect seventeen passing tests on Linux.
+A successful comparison is silent. Expect eighteen passing tests on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -54,15 +54,20 @@ python3 fit.py --model "$MODEL" --quant "$QUANT" --threads 4 --runs 3 > live.jso
 Use `--server /absolute/path/to/llama-server` for a build outside PATH.
 Success gives mode `live`, hardware, runtime version, model basename and SHA-256,
 settings and six live result rows plus two summaries. This starts six servers in sequence. Failure exits nonzero with a diagnostic on stderr.
-Check RAM, model compatibility and server flags if startup fails. Readiness
-and completion socket inactivity each have a 300-second timeout.
+Check RAM, model compatibility and server flags if startup fails.
+
+Each server has 300 seconds after launch to become ready, including time
+spent waiting for health responses and retrying. Use `--readiness-timeout 600`
+to allow a slower model load. This deadline ends before completion timing begins.
 
 Each live prompt also has a 900-second total deadline from request start
 through the final event. Heartbeats and partial lines cannot extend it.
+A separate 300-second socket inactivity timeout applies during completion.
 Use `--completion-timeout 1800` for a slower CPU. This changes only the
 total completion deadline. On timeout the CLI stops the local server,
 reports the failure on stderr and emits no JSON, even if earlier prompts
-succeeded. Shell redirection may leave an empty file.
+succeeded. Shutdown allows 10 seconds before forced termination. Shell
+redirection may leave an empty file.
 
 ## Verified CPU smoke test
 

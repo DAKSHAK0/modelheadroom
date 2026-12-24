@@ -105,7 +105,9 @@ class FitTests(unittest.TestCase):
             self.assertEqual(run.stdout, "")
 
     def test_invalid_options(self):
-        for args in [[], ["--mock", "--completion-timeout", "0"], ["--model", "x"], ["--mock", "--model", "x"],
+        for args in [[], ["--mock", "--completion-timeout", "0"],
+                     ["--mock", "--readiness-timeout", "0"],
+                     ["--model", "x"], ["--mock", "--model", "x"],
                      ["--mock", "--threads", "0"]]:
             self.assertEqual(cli(*args).returncode, 2)
 
@@ -176,6 +178,27 @@ class FitTests(unittest.TestCase):
                 fit.measure(invalid)
 
     @unittest.skipUnless(sys.platform == "linux", "requires procfs")
+    def test_slow_health_response(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stub = root / "stub"
+            stub.write_text(f"#!{sys.executable}\n" + STUB)
+            stub.chmod(0o700)
+            model = root / "fixture.gguf"
+            model.write_text("1514")
+            (root / "delay-health").touch()
+            run = cli("--model", str(model), "--quant", "fixture", "--server", str(stub),
+                      "--readiness-timeout", "1")
+            self.assertEqual(run.returncode, 1, run.stderr)
+            self.assertEqual(run.stdout, "")
+            self.assertIn("Run 1, short prompt server readiness timed out after 1s", run.stderr)
+            self.assertTrue((root / "health-start").exists())
+            self.assertFalse((root / "health-end").exists())
+            pid = (root / "pids").read_text().strip()
+            self.assertTrue(pid.isdecimal())
+            self.assertFalse(Path("/proc", pid).exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "requires procfs")
     def test_partial_stream_timeout(self):
         for mode in ("silent", "trickle"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
@@ -244,6 +267,12 @@ long_tokens = int(Path(sys.argv[sys.argv.index("-m") + 1]).read_text())
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
+        root = Path(__file__).parent
+        if (root / "delay-health").exists():
+            import time
+            (root / "health-start").touch()
+            time.sleep(1.5)
+            (root / "health-end").touch()
         self.send_response(200 if self.path == "/health" else 404)
         self.end_headers()
 
