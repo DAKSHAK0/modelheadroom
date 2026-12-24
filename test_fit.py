@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -40,6 +41,37 @@ class FitTests(unittest.TestCase):
         self.assertEqual(short["median_output_tokens_s"], 96)
         self.assertEqual(short["max_peak_rss_mib"], 80)
         self.assertEqual(long["median_ttft_ms"], 20)
+
+    def test_reference_inputs(self):
+        ref = json.loads(Path("smoke-provenance.json").read_text())
+        binary = ref["runtime"]["executable_sha256"]
+        model = ref["model"]["sha256"]
+        quant = ref["model"]["quantization"]
+        fit.verify_smoke(binary, model, quant)
+        for bad in [(ref["runtime"]["archive_sha256"], model, quant),
+                    (binary, "0" * 64, quant), (binary, model, "Q8_0")]:
+            with self.assertRaises(ValueError):
+                fit.verify_smoke(*bad)
+        readme = Path("README.md").read_text()
+        for value in (ref["runtime"]["url"], ref["runtime"]["archive_sha256"],
+                      ref["model"]["url"], model):
+            self.assertIn(value, readme)
+        self.assertEqual(cli("--mock", "--verify-smoke").returncode, 2)
+
+    @unittest.skipUnless(sys.platform == "linux", "requires procfs")
+    def test_unverified_server_never_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            stub = Path(directory, "server")
+            marker = Path(directory, "executed")
+            stub.write_text(f"#!{sys.executable}\nfrom pathlib import Path\n"
+                            f"Path({str(marker)!r}).touch()\n")
+            stub.chmod(0o700)
+            run = cli("--model", str(stub), "--quant", "Q4_K_M",
+                      "--server", str(stub), "--verify-smoke")
+            self.assertEqual(run.returncode, 1)
+            self.assertIn("llama-server SHA-256 mismatch", run.stderr)
+            self.assertFalse(marker.exists())
+            self.assertEqual(run.stdout, "")
 
     def test_invalid_options(self):
         for args in [[], ["--model", "x"], ["--mock", "--model", "x"],
@@ -95,6 +127,9 @@ class FitTests(unittest.TestCase):
             run = cli("--model", str(model), "--quant", "fixture", "--server", str(stub))
             self.assertEqual(run.returncode, 0, run.stderr)
             report = json.loads(run.stdout)
+            self.assertFalse(report["smoke_inputs_verified"])
+            self.assertEqual(report["server_sha256"], hashlib.sha256(stub.read_bytes()).hexdigest())
+            self.assertNotIn(directory, run.stdout)
             self.assertEqual(report["version"], "synthetic test server")
             self.assertEqual([row["prompt_tokens"] for row in report["results"]], [14, 1514])
             for row in report["results"]:

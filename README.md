@@ -15,7 +15,7 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect ten passing tests on Linux.
+A successful comparison is silent. Expect twelve passing tests on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -84,8 +84,19 @@ SHA-256 digests before extracting or running anything.
   echo '2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d  model.gguf' | sha256sum -c -
   tar xzf runtime.tar.gz
 ) && python3 fit.py --model ../smoke/model.gguf --quant Q4_K_M --threads 4 \
-  --server ../smoke/llama-b13700/llama-server
+  --server ../smoke/llama-b13700/llama-server --verify-smoke
 ```
+
+[smoke-provenance.json](smoke-provenance.json) records the pinned files,
+reference settings and original VM limits separately from OS-visible resources.
+The shell checks the archive before extraction. `--verify-smoke` checks the
+extracted executable and GGUF hashes plus the quantization label before
+launch. A mismatch exits without a report. The flag does not check shared
+libraries, host configuration, settings or speed. Use a fresh extraction.
+
+Every live report includes `server_sha256` for the executable, `model.sha256`
+for the weights and `smoke_inputs_verified`. A false value means the optional
+check was skipped. The mock sample contains no live fingerprints.
 
 ## Reading the measurements
 

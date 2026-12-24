@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "description": "Reference inputs and host for the live CPU pair in README.md",
+  "model": {
+    "url": "https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+    "license": "Apache-2.0",
+    "quantization": "Q4_K_M",
+    "sha256": "2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d"
+  },
+  "runtime": {
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13700/llama-b13700-bin-ubuntu-x64.tar.gz",
+    "build": 13700,
+    "commit_prefix": "2f0d9de96",
+    "archive_sha256": "fbc3ed5fdf0f7711aeb2b8efbc4fe08faa739e2bf02c063515bae3f80c86b49b",
+    "archive_member": "llama-b13700/llama-server",
+    "executable_sha256": "a994075d1c7705d808b54391b2caffa12813d3532c7b8738511b89350751361c"
+  },
+  "reference_host": {
+    "environment": "shared VM",
+    "os": "Linux 6.18.64 x86_64",
+    "cpu": "INTEL(R) XEON(R) PLATINUM 8573C",
+    "logical_cpus": 5,
+    "ram_mib": 18007.89,
+    "cpu_quota_cores": 4,
+    "memory_limit_mib": 16384
+  },
+  "settings": {
+    "device": "CPU",
+    "threads": 4,
+    "context": 4096,
+    "runs": 1,
+    "n_predict": 64
+  }
+}

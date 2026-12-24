@@ -7,6 +7,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import shutil
 import socket
 from statistics import median
 import subprocess
@@ -161,7 +162,23 @@ def mock_stream(delay, size, rate):
         "timings": {"predicted_n": 64, "predicted_per_second": rate}}
 
 
+def sha256(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def verify_smoke(executable_hash, model_hash, quant):
+    reference = json.loads(Path(__file__).with_name("smoke-provenance.json").read_text())
+    if executable_hash != reference["runtime"]["executable_sha256"]:
+        raise ValueError("Smoke llama-server SHA-256 mismatch")
+    if model_hash != reference["model"]["sha256"]:
+        raise ValueError("Smoke GGUF SHA-256 mismatch")
+    if quant != reference["model"]["quantization"]:
+        raise ValueError("Smoke quantization label mismatch")
+
+
 def benchmark(args):
+    provenance = {}
     if args.mock:
         hardware = dict(cpu="fictional CPU", logical_cpus=8, ram_mib=8192, os="fixture")
         model = dict(file="synthetic.gguf", quantization="fictional")
@@ -169,10 +186,20 @@ def benchmark(args):
     else:
         if sys.platform != "linux":
             raise ValueError("Real measurements require Linux procfs")
-        version = subprocess.check_output([args.server, "--version"],
-                                          env=SERVER_ENV, stderr=subprocess.STDOUT, timeout=15).decode().strip()
-        with args.model.open("rb") as f:
-            digest = hashlib.file_digest(f, "sha256").hexdigest()
+        executable = shutil.which(args.server, path=SERVER_ENV.get("PATH"))
+        if not executable:
+            raise ValueError(f"Server executable unavailable: {args.server}")
+        args.server = os.path.abspath(executable)
+        server_hash = sha256(Path(args.server))
+        if args.verify_smoke:
+            digest = sha256(args.model)
+            verify_smoke(server_hash, digest, args.quant)
+        provenance = dict(server_sha256=server_hash, smoke_inputs_verified=args.verify_smoke)
+        version = subprocess.check_output(
+            [args.server, "--version"], env=SERVER_ENV, stderr=subprocess.STDOUT,
+            timeout=15).decode().strip()
+        if not args.verify_smoke:
+            digest = sha256(args.model)
         model = dict(file=args.model.name, sha256=digest, quantization=args.quant)
         hardware = dict(cpu=proc_field("/proc/cpuinfo", "model name"),
                         logical_cpus=os.cpu_count(), ram_mib=memory_mib("/proc/meminfo", "MemTotal"),
@@ -189,7 +216,7 @@ def benchmark(args):
             else:
                 result = live_case(args, prompt)
             rows.append(dict(run=run, mode=mode, case=case, prompt_chars=len(prompt), **result))
-    return dict(mode=mode,
+    return dict(mode=mode, **provenance,
                 runtime="llama.cpp llama-server", version=version, hardware=hardware,
                 model=model, settings=dict(device="CPU", gpu_layers=0, parallel=1,
                                            threads=args.threads, context=CONTEXT, **OPTIONS),
@@ -218,7 +245,11 @@ def main():
     parser.add_argument("--threads", type=int, default=4)
     parser.add_argument("--runs", type=int, default=1,
                         help="number of short/long pairs (default 1)")
+    parser.add_argument("--verify-smoke", action="store_true",
+                        help="require the documented CPU smoke binaries and quantization")
     args = parser.parse_args()
+    if args.verify_smoke and args.mock:
+        parser.error("--verify-smoke requires --model")
     if args.runs < 1:
         parser.error("--runs must be positive")
     if args.threads < 1 or (args.model and not (args.quant or "").strip()):
