@@ -14,6 +14,15 @@ def ceiling(value):
     return limit
 
 
+def worst_observations(rows, max_rss_mib, max_ttft_ms):
+    for key, label, unit, limit in (
+        ("peak_rss_mib", "Peak server RSS", "MiB", max_rss_mib),
+        ("ttft_ms", "Worst TTFT", "ms", max_ttft_ms),
+    ):
+        worst = max(rows, key=lambda row: row[key])
+        yield key, label, unit, limit, worst, worst[key] > limit
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path)
@@ -40,13 +49,9 @@ def main():
     metrics = {}
     exceeded = False
     lines = []
-    for key, label, unit, limit in (
-        ("peak_rss_mib", "Peak server RSS", "MiB", args.max_rss_mib),
-        ("ttft_ms", "Worst TTFT", "ms", args.max_ttft_ms),
-    ):
-        worst = max(report["results"], key=lambda row: row[key])
+    for key, label, unit, limit, worst, over in worst_observations(
+            report["results"], args.max_rss_mib, args.max_ttft_ms):
         observed = worst[key]
-        over = observed > limit
         metrics[key] = dict(observed=observed, limit=limit, exceeded=over,
                             run=worst["run"], case=worst["case"])
         exceeded |= over

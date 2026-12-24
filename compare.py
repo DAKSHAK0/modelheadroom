@@ -79,6 +79,11 @@ def metadata(report):
     """Comparison additionally requires pinned smoke inputs and CPU constraints."""
     check(report["mode"] == "live" and report["smoke_inputs_verified"] is True,
           "live smoke verification")
+    return device_metadata(report)
+
+
+def device_metadata(report):
+    """Validate the live workload and recorded CPU constraints."""
     fields = live_workload(report)
     hw = report["hardware"]
     for key in ("cpu", "os", "cpu_max"):

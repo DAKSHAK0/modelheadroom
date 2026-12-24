@@ -6,7 +6,8 @@ budgets on short and long prompts, then compare matching CPU runs.
 [llama-bench](https://github.com/ggml-org/llama.cpp/blob/master/tools/llama-bench/README.md)
 reports throughput for workloads such as prompt processing and token generation.
 Modelheadroom asks a laptop-specific question using the llama.cpp CPU server.
-Did every measured request on this laptop stay under both of my limits?
+[Which GGUF and thread settings](#shortlist-saved-cpu-configurations) stayed
+within both my server memory and first-token limits on every measured request?
 The Python tools use the standard library and never download a model.
 
 ## Quickstart
@@ -248,6 +249,42 @@ A local unpinned run has `mode: live` and a false verification flag.
 Mock reports have `mode: mock`. Other rejected reports have null mode.
 No JSON file can authenticate a measurement. Only use trusted reports.
 Invalid command arguments still exit 2 with usage on stderr and no JSON.
+
+## Shortlist saved CPU configurations
+
+**One-minute demo with saved reports.** Use the `before.json` and `after.json`
+from the comparison above, or any two matching live reports. Start with one
+budget check, then include the second observation. Neither command runs inference.
+
+```sh
+python3 budget.py before.json --max-rss-mib 512 --max-ttft-ms 12000
+python3 shortlist.py before.json after.json --max-rss-mib 512 --max-ttft-ms 12000
+```
+
+In two saved SmolLM2 Q4_K_M CPU smoke reports (four threads, one short/long
+pair each), the first report passed at 256.04 MiB and 10384.138 ms. Adding
+the second changed the decision to **OVER BUDGET**. Peak RSS still fit, but
+the second long prompt took 12355.815 ms to return its first token. Your
+observations will vary. Without saved reports, run
+`python3 -m unittest -v test_shortlist` for synthetic multi-configuration checks.
+
+Append more report paths to screen different GGUFs or thread counts. The
+command numbers files in argument order and groups them by model SHA-256 and
+thread count. A group passes only when **every** request meets both inclusive
+limits. Each maximum names its source file number, run and prompt. A group
+with any unverified local input carries that label.
+
+Use the same machine under similar load. Recorded CPU, OS, RAM, affinity and
+quota constraints must match, as must the server executable digest, version,
+run count, prompts, token counts and fixed settings. Different tokenizers can
+therefore prevent a match. Metadata cannot establish machine identity or
+load. The results cover observed CPU server RSS and latency only, with no
+estimate of available GPU memory.
+
+Exit 0 means at least one configuration fit, 1 means all exceeded a limit.
+Exit 2 withholds the entire shortlist for fewer than two reports or any
+mock, insufficient or incompatible input. Check stderr for the file number
+and category. This prevents a rejected repeat from silently changing a verdict.
 
 ## Reading the measurements
 
