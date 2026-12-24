@@ -105,7 +105,7 @@ class FitTests(unittest.TestCase):
             self.assertEqual(run.stdout, "")
 
     def test_invalid_options(self):
-        for args in [[], ["--model", "x"], ["--mock", "--model", "x"],
+        for args in [[], ["--mock", "--completion-timeout", "0"], ["--model", "x"], ["--mock", "--model", "x"],
                      ["--mock", "--threads", "0"]]:
             self.assertEqual(cli(*args).returncode, 2)
 
@@ -176,6 +176,28 @@ class FitTests(unittest.TestCase):
                 fit.measure(invalid)
 
     @unittest.skipUnless(sys.platform == "linux", "requires procfs")
+    def test_partial_stream_timeout(self):
+        for mode in ("silent", "trickle"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                stub = root / "stub"
+                stub.write_text(f"#!{sys.executable}\n" + STUB)
+                stub.chmod(0o700)
+                model = root / "fixture.gguf"
+                model.write_text("1514")
+                (root / "stall").write_text(mode)
+                run = cli("--model", str(model), "--quant", "fixture", "--server", str(stub),
+                          "--completion-timeout", "1")
+                self.assertEqual(run.returncode, 1, run.stderr)
+                self.assertEqual(run.stdout, "")
+                self.assertIn("Run 1, long prompt exceeded the 1s completion deadline", run.stderr)
+                self.assertTrue((root / "partial").exists())
+                pids = (root / "pids").read_text().splitlines()
+                self.assertEqual(len(pids), 2)
+                for pid in pids:
+                    self.assertFalse(Path("/proc", pid).exists())
+
+    @unittest.skipUnless(sys.platform == "linux", "requires procfs")
     def test_loopback_fixture(self):
         with tempfile.TemporaryDirectory() as directory:
             stub = Path(directory, "stub")
@@ -232,8 +254,19 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        for _ in range(64):
+        stall = Path(__file__).with_name("stall")
+        for index in range(64):
             self.wfile.write(b': comment\n\ndata: {"tokens":[0],"stop":false}\n\n')
+            if index == 0 and len(body["prompt"]) >= 100 and stall.exists():
+                import time
+                stall.with_name("partial").touch()
+                # Bounded even if the deadline regresses. Never finish the comment line early.
+                trickle = stall.read_text() == "trickle"
+                for _ in range(50):
+                    time.sleep(0.05)
+                    if trickle:
+                        self.wfile.write(b":")
+                self.wfile.write(b"\n\n")
         final = dict(stop=True, truncated=False, tokens_evaluated=14 if len(body["prompt"]) < 100 else long_tokens,
                      timings=dict(predicted_n=64, predicted_per_second=20))
         self.wfile.write(b"data: " + json.dumps(final).encode() + b"\n\n")

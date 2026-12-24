@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import signal
 import socket
 from statistics import median
 import subprocess
@@ -149,10 +150,31 @@ def server(args):
                     process.wait()
 
 
-def live_case(args, prompt):
+@contextmanager
+def completion_deadline(seconds, label):
+    # Live runs are Linux CLI only. Interrupt even a blocking partial line read.
+    def expired(signum, frame):
+        raise ValueError(f"{label} exceeded the {seconds}s completion deadline "
+                         "(adjust --completion-timeout)")
+
+    if signal.getitimer(signal.ITIMER_REAL)[0]:
+        raise ValueError("Cannot start completion deadline with an active real-time timer")
+    previous = signal.signal(signal.SIGALRM, expired)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, seconds)
+        yield
+    except TimeoutError as exc:
+        raise ValueError(f"{label} completion socket timed out") from exc
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+
+
+def live_case(args, prompt, label):
     with server(args) as (port, pid):
         with closing(stream(port, prompt)) as events:
-            result = measure(events)
+            with completion_deadline(args.completion_timeout, label):
+                result = measure(events)
         result["peak_rss_mib"] = memory_mib(f"/proc/{pid}/status", "VmHWM")
         return result
 
@@ -237,7 +259,7 @@ def benchmark(args):
                 result = measure(mock_stream(delay, size, rate))
                 result["peak_rss_mib"] = rss
             else:
-                result = live_case(args, prompt)
+                result = live_case(args, prompt, f"Run {run}, {case} prompt")
             rows.append(dict(run=run, mode=mode, case=case, prompt_chars=len(prompt), **result))
     return dict(mode=mode, **provenance,
                 runtime="llama.cpp llama-server", version=version, hardware=hardware,
@@ -270,7 +292,11 @@ def main():
                         help="number of short/long pairs (default 1)")
     parser.add_argument("--verify-smoke", action="store_true",
                         help="require the documented CPU smoke binaries and quantization")
+    parser.add_argument("--completion-timeout", type=int, default=900, metavar="SECONDS",
+                        help="total time allowed per live completion (default 900 seconds)")
     args = parser.parse_args()
+    if not 1 <= args.completion_timeout <= 2147483647:
+        parser.error("--completion-timeout must be a positive 32-bit integer")
     if args.verify_smoke and args.mock:
         parser.error("--verify-smoke requires --model")
     if args.runs < 1:
