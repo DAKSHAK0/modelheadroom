@@ -200,8 +200,8 @@ class FitTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "linux", "requires procfs")
     def test_partial_stream_timeout(self):
-        for mode in ("silent", "trickle"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+        for mode, fail_run in (("silent", 1), ("trickle", 1), ("trickle", 2)):
+            with self.subTest(mode=mode, run=fail_run), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 stub = root / "stub"
                 stub.write_text(f"#!{sys.executable}\n" + STUB)
@@ -209,14 +209,18 @@ class FitTests(unittest.TestCase):
                 model = root / "fixture.gguf"
                 model.write_text("1514")
                 (root / "stall").write_text(mode)
+                completed = ["short", "long"] * (fail_run - 1) + ["short"]
+                (root / "stall-after").write_text(str(len(completed)))
                 run = cli("--model", str(model), "--quant", "fixture", "--server", str(stub),
-                          "--completion-timeout", "1")
+                          "--runs", "3", "--completion-timeout", "1")
                 self.assertEqual(run.returncode, 1, run.stderr)
                 self.assertEqual(run.stdout, "")
-                self.assertIn("Run 1, long prompt exceeded the 1s completion deadline", run.stderr)
+                self.assertIn(f"Run {fail_run}, long prompt exceeded the 1s completion deadline",
+                              run.stderr)
+                self.assertEqual((root / "completed").read_text().splitlines(), completed)
                 self.assertTrue((root / "partial").exists())
                 pids = (root / "pids").read_text().splitlines()
-                self.assertEqual(len(pids), 2)
+                self.assertEqual(len(pids), len(completed) + 1)  # No further server launched.
                 for pid in pids:
                     self.assertFalse(Path("/proc", pid).exists())
 
@@ -284,9 +288,12 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         stall = Path(__file__).with_name("stall")
+        completed = stall.with_name("completed")
+        prior = len(completed.read_text().splitlines()) if completed.exists() else 0
+        should_stall = stall.exists() and prior == int(stall.with_name("stall-after").read_text())
         for index in range(64):
             self.wfile.write(b': comment\n\ndata: {"tokens":[0],"stop":false}\n\n')
-            if index == 0 and len(body["prompt"]) >= 100 and stall.exists():
+            if index == 0 and should_stall:
                 import time
                 stall.with_name("partial").touch()
                 # Bounded even if the deadline regresses. Never finish the comment line early.
@@ -298,6 +305,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.wfile.write(b"\n\n")
         final = dict(stop=True, truncated=False, tokens_evaluated=14 if len(body["prompt"]) < 100 else long_tokens,
                      timings=dict(predicted_n=64, predicted_per_second=20))
+        if stall.exists():
+            with completed.open("a") as log:
+                print("short" if len(body["prompt"]) < 100 else "long", file=log)
         self.wfile.write(b"data: " + json.dumps(final).encode() + b"\n\n")
 
 with Path(__file__).with_name("pids").open("a") as f:
