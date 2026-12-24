@@ -61,6 +61,9 @@ def measure(events):
                 raise ValueError(f"Expected {OPTIONS['n_predict']} output tokens, "
                                  f"received {streamed}, server reported {count}")
             prompt = positive(event.get("tokens_evaluated"), "prompt count")
+            if prompt + count > CONTEXT:
+                raise ValueError(f"Context budget exceeded: {prompt} prompt + {count} output "
+                                 f"tokens exceed the {CONTEXT}-token limit")
             return dict(prompt_tokens=prompt, output_tokens=count,
                         ttft_ms=round(first / 1e6, 3), output_tokens_s=round(rate, 3))
         tokens = event.get("tokens", [])

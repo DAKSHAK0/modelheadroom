@@ -15,7 +15,7 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect fifteen passing tests on Linux.
+A successful comparison is silent. Expect sixteen passing tests on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -112,6 +112,10 @@ check was skipped. The mock sample contains no live fingerprints.
   token counts come from the server. The final event must explicitly report
   `truncated: false`. A missing or invalid flag fails the run because the full
   prompt length cannot be confirmed.
+- The benchmark reserves 64 of 4,096 tokens for output. After generation it
+  rejects reported prompt counts above 4,032 even if the server reports no
+  truncation. This budget keeps runs comparable. It cannot establish a model’s
+  maximum context or detect silent truncation with plausible counts.
 - TTFT starts just before the HTTP request and ends at receipt of the first
   streamed token ID, including connection and prompt processing. Model loading,
   startup warmup and hashing are excluded.

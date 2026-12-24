@@ -139,6 +139,14 @@ class FitTests(unittest.TestCase):
             self.assertIn(server, run.stderr)
             self.assertEqual(run.stdout, "")
 
+    def test_context_budget_boundary(self):
+        limit = fit.CONTEXT - fit.OPTIONS["n_predict"]
+        row = fit.measure(fit.mock_stream(50, limit, 32))
+        self.assertEqual(row["prompt_tokens"] + row["output_tokens"], fit.CONTEXT)
+        for size in (limit + 1, fit.CONTEXT + 1):
+            with self.subTest(size=size), self.assertRaisesRegex(ValueError, "Context budget"):
+                fit.measure(fit.mock_stream(50, size, 32))
+
     def test_requires_explicit_untruncated_prompt(self):
         events = list(fit.mock_stream(50, 14, 32))
         final = events[-1][1]
@@ -174,7 +182,7 @@ class FitTests(unittest.TestCase):
             stub.write_text(f"#!{sys.executable}\n" + STUB)
             stub.chmod(0o700)
             model = Path(directory, "fixture.gguf")
-            model.write_bytes(b"fixture")
+            model.write_text("1514")
             run = cli("--model", str(model), "--quant", "fixture", "--server", str(stub))
             self.assertEqual(run.returncode, 0, run.stderr)
             report = json.loads(run.stdout)
@@ -187,6 +195,12 @@ class FitTests(unittest.TestCase):
                 self.assertGreater(row["peak_rss_mib"], 0)
                 self.assertGreater(row["ttft_ms"], 0)
                 self.assertEqual(row["output_tokens_s"], 20)
+            # A successful short case must not leak into stdout when the long case fails.
+            model.write_text(str(fit.CONTEXT - fit.OPTIONS["n_predict"] + 1))
+            failed = cli("--model", str(model), "--quant", "fixture", "--server", str(stub))
+            self.assertEqual(failed.returncode, 1)
+            self.assertEqual(failed.stdout, "")
+            self.assertIn("Context budget exceeded", failed.stderr)
             for pid in Path(directory, "pids").read_text().splitlines():
                 self.assertFalse(Path("/proc", pid).exists())
 
@@ -202,6 +216,10 @@ if "--version" in sys.argv:
 assert sys.argv[sys.argv.index("-ngl") + 1] == "0"
 assert sys.argv[sys.argv.index("--device") + 1] == "none"
 
+assert sys.argv[sys.argv.index("-c") + 1] == "4096"
+assert sys.argv[sys.argv.index("-np") + 1] == "1"
+long_tokens = int(Path(sys.argv[sys.argv.index("-m") + 1]).read_text())
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200 if self.path == "/health" else 404)
@@ -216,7 +234,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         for _ in range(64):
             self.wfile.write(b': comment\n\ndata: {"tokens":[0],"stop":false}\n\n')
-        final = dict(stop=True, truncated=False, tokens_evaluated=14 if len(body["prompt"]) < 100 else 1514,
+        final = dict(stop=True, truncated=False, tokens_evaluated=14 if len(body["prompt"]) < 100 else long_tokens,
                      timings=dict(predicted_n=64, predicted_per_second=20))
         self.wfile.write(b"data: " + json.dumps(final).encode() + b"\n\n")
 
