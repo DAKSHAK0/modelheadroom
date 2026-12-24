@@ -83,7 +83,7 @@ class FitTests(unittest.TestCase):
                     (binary, "0" * 64, quant), (binary, model, "Q8_0")]:
             with self.assertRaises(ValueError):
                 fit.verify_smoke(ref, *bad)
-        readme = Path("README.md").read_text()
+        readme = Path("README.md").read_text(encoding="utf-8")
         for value in (ref["runtime"]["url"], ref["runtime"]["archive_sha256"],
                       ref["model"]["url"], model):
             self.assertIn(value, readme)
@@ -139,11 +139,31 @@ class FitTests(unittest.TestCase):
             self.assertIn(server, run.stderr)
             self.assertEqual(run.stdout, "")
 
+    def test_requires_explicit_untruncated_prompt(self):
+        events = list(fit.mock_stream(50, 14, 32))
+        final = events[-1][1]
+        del final["truncated"]
+        with self.assertRaisesRegex(ValueError, "truncation status"):
+            fit.measure(events)
+        for flag in (None, 0, "", [], "false"):
+            final["truncated"] = flag
+            with self.subTest(flag=flag), self.assertRaisesRegex(ValueError, "truncation status"):
+                fit.measure(events)
+        final["truncated"] = True
+        with self.assertRaisesRegex(ValueError, "Context truncated"):
+            fit.measure(events)
+
+    def test_decode_rate_outside_numeric_range(self):
+        events = list(fit.mock_stream(50, 14, 32))
+        for rate in (10**310, float("inf"), float("nan"), 0, -1, True):
+            events[-1][1]["timings"]["predicted_per_second"] = rate
+            with self.subTest(rate=rate), self.assertRaisesRegex(ValueError, "decode rate"):
+                fit.measure(events)
+
     def test_invalid_streams(self):
         events = list(fit.mock_stream(50, 14, 32))
         for invalid in [events[:-1], events[-1:], [(0, {"error": "failure"})],
-                        events[:-1] + [(99, {"stop": True, "truncated": True})],
-                        events[:-1] + [(99, {"stop": True})]]:
+                        events[:-1] + [(99, {"stop": True, "truncated": False})]]:
             with self.assertRaises(ValueError):
                 fit.measure(invalid)
 
@@ -196,7 +216,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         for _ in range(64):
             self.wfile.write(b': comment\n\ndata: {"tokens":[0],"stop":false}\n\n')
-        final = dict(stop=True, tokens_evaluated=14 if len(body["prompt"]) < 100 else 1514,
+        final = dict(stop=True, truncated=False, tokens_evaluated=14 if len(body["prompt"]) < 100 else 1514,
                      timings=dict(predicted_n=64, predicted_per_second=20))
         self.wfile.write(b"data: " + json.dumps(final).encode() + b"\n\n")
 

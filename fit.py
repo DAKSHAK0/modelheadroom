@@ -3,7 +3,6 @@ import argparse
 import hashlib
 import http.client
 import json
-import math
 import os
 from pathlib import Path
 import platform
@@ -45,7 +44,9 @@ def measure(events):
         if not isinstance(event, dict) or "error" in event:
             raise ValueError("Invalid completion event or server error")
         if event.get("stop") is True:
-            if event.get("truncated"):
+            if type(event.get("truncated")) is not bool:
+                raise ValueError("Missing or invalid truncation status")
+            if event["truncated"]:
                 raise ValueError("Context truncated")
             if first is None:
                 raise ValueError("No streamed token IDs")
@@ -53,7 +54,7 @@ def measure(events):
             if not isinstance(timings, dict):
                 raise ValueError("Missing or invalid completion timings")
             rate = timings.get("predicted_per_second")
-            if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
+            if type(rate) not in (int, float) or not 0 < rate <= sys.float_info.max:
                 raise ValueError("Invalid decode rate")
             count = positive(timings.get("predicted_n"), "output count")
             if count != OPTIONS["n_predict"] or streamed != count:
