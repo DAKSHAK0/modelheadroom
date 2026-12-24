@@ -20,7 +20,7 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect 29 passing tests on Linux.
+A successful comparison is silent. Expect 30 passing tests on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -136,6 +136,7 @@ for name in before after; do
 done
 python3 compare.py before.json after.json
 python3 compare.py --deltas before.json after.json
+python3 compare.py --ranges before.json after.json
 )
 ```
 
@@ -145,6 +146,19 @@ file as baseline. Delta is after minus before. Percent change is 100 times
 delta divided by before. For example, 20 to 25 tokens/s is +25%, while
 100 to 80 ms TTFT is −20%. Both are favorable. These numbers illustrate
 the calculation. A difference alone does not establish a regression.
+
+Use `--ranges` to include the same median table plus each metric’s observed
+minimum and maximum, grouped by prompt and report. The checker reads the
+original repetitions, so compatible older reports need no new summary fields.
+With one observation it prints “Ranges unavailable”. Summary-only reports
+cannot pass the existing input checks and exit 2 without a table.
+
+For example, two three-run smoke reports on the same shared CPU showed
+long-prompt medians of 7.659 and 7.106 tokens/s (−7.22%). Observed ranges
+were 7.481–11.579 and 6.094–7.913 tokens/s. These bounds describe only
+those samples. Neither overlap nor separation establishes a repeatable
+change. Equal endpoints can reflect measurement precision. Repeat under
+similar load before drawing conclusions.
 
 - **Exit 0** means recorded inputs match. Compare the short and long summary
   rows separately after confirming similar load on the same machine.

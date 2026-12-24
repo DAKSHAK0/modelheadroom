@@ -96,7 +96,12 @@ def metadata(report):
     return fields
 
 
-def delta_table(before, after):
+def observed_range(rows, case, metric):
+    values = [row[metric] for row in rows if row["case"] == case]
+    return f"[{min(values):.4f}, {max(values):.4f}]"
+
+
+def delta_table(before, after, *, samples=None):
     """Format only validated summaries. Build all rows before emitting output."""
     lines = [f"Median per prompt. Runs per report: {before[0]['runs']}. Delta = after - before.",
              f"{'Prompt':<8}{'Metric':<13}{'Before':>13}{'After':>13}{'Delta':>13}{'Change':>11}"]
@@ -108,6 +113,15 @@ def delta_table(before, after):
             check(math.isfinite(percent), f"{key} percentage")
             lines.append(f"{baseline['case']:<8}{unit:<13}{old:13.4f}{new:13.4f}"
                          f"{change:+13.4f}{percent:+10.2f}%")
+            if samples and baseline["runs"] > 1:
+                metric = key.removeprefix("median_")
+                low_high = [observed_range(rows, baseline["case"], metric) for rows in samples]
+                lines.append(f"  [min, max]  Before {low_high[0]}  After {low_high[1]}")
+    if samples:
+        if before[0]["runs"] == 1:
+            lines.append("Ranges unavailable: one observation per prompt in each report.")
+        else:
+            lines.append("Observed ranges alone cannot establish a repeatable performance change.")
     lines.append("Higher tokens/s and lower time to first token (TTFT) are favorable.")
     return "\n".join(lines)
 
@@ -117,15 +131,19 @@ def main():
     parser.add_argument("reports", nargs=2, type=Path, metavar="REPORT")
     parser.add_argument("--deltas", action="store_true",
                         help="show changes in median tokens/s and TTFT from first report to second")
+    parser.add_argument("--ranges", action="store_true",
+                        help="include the delta table and observed min/max per prompt and report")
     args = parser.parse_args()
     records = []
     summaries = []
+    samples = [] if args.ranges else None
     for number, path in enumerate(args.reports, 1):
         try:
             report = read_report(path)
             records.append(metadata(report))
-            if args.deltas:
-                summaries.append(report["summary"])
+            summaries.append(report["summary"])
+            if samples is not None:
+                samples.append(report["results"])
         except KeyError as exc:
             parser.exit(2, f"Cannot check report {number}: missing field {exc}\n")
         except (OSError, ValueError, TypeError, OverflowError) as exc:
@@ -135,9 +153,9 @@ def main():
     if differences:
         parser.exit(1, "Recorded fields differ: " + ", ".join(differences) + "\n")
     message = "Recorded inputs match. Confirm the same machine and similar load before comparing."
-    if args.deltas:
+    if args.deltas or args.ranges:
         try:
-            message += "\n" + delta_table(*summaries)
+            message += "\n" + delta_table(*summaries, samples=samples)
         except (ValueError, OverflowError) as exc:
             parser.exit(2, f"Cannot calculate deltas: {exc}\n")
     print(message)

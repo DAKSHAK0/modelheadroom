@@ -97,6 +97,7 @@ class ComparisonTests(unittest.TestCase):
             self.assertEqual(len(plain.stdout.splitlines()), 1)
             result = run("--deltas")
             self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("[min, max]", result.stdout)
             rows = [line.split() for line in result.stdout.splitlines()
                     if line.startswith(("short", "long"))]
             self.assertEqual([row[-4:] for row in rows], [
@@ -111,6 +112,52 @@ class ComparisonTests(unittest.TestCase):
             candidate["summary"][1]["runs"] = 99
             stale = run("--deltas")
             self.assertEqual((stale.returncode, stale.stdout), (2, ""))
+
+    def test_ranges_cli(self):
+        def repeated(latencies, rates):
+            report = synthetic_report()
+            rows = []
+            for run, (latency, rate) in enumerate(zip(latencies, rates, strict=True), 1):
+                short, long = copy.deepcopy(report["results"][:2])
+                short.update(run=run, ttft_ms=latency)
+                long.update(run=run, output_tokens_s=rate)
+                rows.extend([short, long])
+            report.update(results=rows, summary=fit.summarize(rows, "live"))
+            return report
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a, b = Path(tmp, "a"), Path(tmp, "b")
+
+            def run(left, right, *flags):
+                a.write_text(json.dumps(left))
+                b.write_text(json.dumps(right))
+                return subprocess.run([sys.executable, "compare.py", "--ranges", *flags, a, b],
+                                      capture_output=True, text=True, timeout=10)
+
+            before = repeated([10, 12, 8], [5, 8, 7])
+            after = repeated([10, 99, 1], [9, 6, 7])
+            result = run(before, after)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            intervals = [line.strip() for line in result.stdout.splitlines() if "[min, max]" in line]
+            self.assertEqual(intervals, [
+                "[min, max]  Before [20.0000, 20.0000]  After [20.0000, 20.0000]",
+                "[min, max]  Before [8.0000, 12.0000]  After [1.0000, 99.0000]",
+                "[min, max]  Before [5.0000, 8.0000]  After [6.0000, 9.0000]",
+                "[min, max]  Before [1.0000, 1.0000]  After [1.0000, 1.0000]"])
+            self.assertEqual(result.stdout.count("+0.00%"), 4)
+            single = run(repeated([10], [5]), repeated([11], [6]), "--deltas")
+            self.assertEqual(single.returncode, 0, single.stderr)
+            self.assertIn("Ranges unavailable", single.stdout)
+            self.assertNotIn("[min, max]", single.stdout)
+
+            after["settings"]["threads"] = 2
+            mismatch = run(before, after)
+            self.assertEqual((mismatch.returncode, mismatch.stdout), (1, ""))
+            after["settings"]["threads"] = 4
+            del after["results"]
+            legacy = run(before, after)
+            self.assertEqual((legacy.returncode, legacy.stdout), (2, ""))
+            self.assertIn("missing field 'results'", legacy.stderr)
 
     def test_reject_incomplete_or_changed_inputs(self):
         original = synthetic_report()
