@@ -51,6 +51,31 @@ class FitTests(unittest.TestCase):
         self.assertEqual(data["ttft_ms"], 27)
         self.assertEqual(data["output_tokens_s"], 16)
 
+    def test_invalid_ids_and_timings(self):
+        events = list(fit.mock_stream(50, 14, 32))
+        for tokens in ("oops", [False], [-1], [1.5]):
+            with self.subTest(tokens=tokens), self.assertRaisesRegex(ValueError, "token IDs"):
+                fit.measure([(1, {"tokens": tokens})] + events[2:])
+        events[-1][1]["timings"] = [1]
+        with self.assertRaisesRegex(ValueError, "timings"):
+            fit.measure(events)
+
+    def test_incomplete_generation(self):
+        events = list(fit.mock_stream(50, 14, 32))
+        for reported in (1, 64):
+            events[-1][1]["timings"]["predicted_n"] = reported
+            with self.subTest(reported=reported), self.assertRaisesRegex(ValueError, "Expected 64"):
+                fit.measure([events[1], events[-1]])
+
+    @unittest.skipUnless(sys.platform == "linux", "requires procfs")
+    def test_missing_server_before_model_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            server = str(Path(directory, "missing-server"))
+            run = cli("--model", directory, "--quant", "fixture", "--server", server)
+            self.assertEqual(run.returncode, 1)
+            self.assertIn(server, run.stderr)
+            self.assertEqual(run.stdout, "")
+
     def test_invalid_streams(self):
         events = list(fit.mock_stream(50, 14, 32))
         for invalid in [events[:-1], events[-1:], [(0, {"error": "failure"})],
@@ -88,6 +113,9 @@ from pathlib import Path
 if "--version" in sys.argv:
     sys.exit(print("synthetic test server"))
 
+assert sys.argv[sys.argv.index("-ngl") + 1] == "0"
+assert sys.argv[sys.argv.index("--device") + 1] == "none"
+
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self.send_response(200 if self.path == "/health" else 404)
@@ -100,7 +128,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        self.wfile.write(b': comment\n\ndata: {"tokens":[0],"stop":false}\n\n')
+        for _ in range(64):
+            self.wfile.write(b': comment\n\ndata: {"tokens":[0],"stop":false}\n\n')
         final = dict(stop=True, tokens_evaluated=14 if len(body["prompt"]) < 100 else 1514,
                      timings=dict(predicted_n=64, predicted_per_second=20))
         self.wfile.write(b"data: " + json.dumps(final).encode() + b"\n\n")

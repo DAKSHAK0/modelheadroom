@@ -39,6 +39,7 @@ def positive(value, name):
 def measure(events):
     """Consume (elapsed nanoseconds, native completion event) pairs."""
     first = None
+    streamed = 0
     for elapsed, event in events:
         if not isinstance(event, dict) or "error" in event:
             raise ValueError("Invalid completion event or server error")
@@ -47,15 +48,24 @@ def measure(events):
                 raise ValueError("Context truncated")
             if first is None:
                 raise ValueError("No streamed token IDs")
-            timings = event.get("timings") or {}
+            timings = event.get("timings")
+            if not isinstance(timings, dict):
+                raise ValueError("Missing or invalid completion timings")
             rate = timings.get("predicted_per_second")
             if type(rate) not in (int, float) or not math.isfinite(rate) or rate <= 0:
                 raise ValueError("Invalid decode rate")
             count = positive(timings.get("predicted_n"), "output count")
+            if count != OPTIONS["n_predict"] or streamed != count:
+                raise ValueError(f"Expected {OPTIONS['n_predict']} output tokens, "
+                                 f"received {streamed}, server reported {count}")
             prompt = positive(event.get("tokens_evaluated"), "prompt count")
             return dict(prompt_tokens=prompt, output_tokens=count,
                         ttft_ms=round(first / 1e6, 3), output_tokens_s=round(rate, 3))
-        if first is None and event.get("tokens"):
+        tokens = event.get("tokens", [])
+        if not isinstance(tokens, list) or any(type(t) is not int or t < 0 for t in tokens):
+            raise ValueError("Invalid streamed token IDs")
+        streamed += len(tokens)
+        if first is None and tokens:
             first = elapsed
     raise ValueError("Incomplete completion stream")
 
@@ -159,11 +169,11 @@ def benchmark(args):
     else:
         if sys.platform != "linux":
             raise ValueError("Real measurements require Linux procfs")
+        version = subprocess.check_output([args.server, "--version"],
+                                          env=SERVER_ENV, stderr=subprocess.STDOUT, timeout=15).decode().strip()
         with args.model.open("rb") as f:
             digest = hashlib.file_digest(f, "sha256").hexdigest()
         model = dict(file=args.model.name, sha256=digest, quantization=args.quant)
-        version = subprocess.check_output([args.server, "--version"],
-                                          env=SERVER_ENV, stderr=subprocess.STDOUT, timeout=15).decode().strip()
         hardware = dict(cpu=proc_field("/proc/cpuinfo", "model name"),
                         logical_cpus=os.cpu_count(), ram_mib=memory_mib("/proc/meminfo", "MemTotal"),
                         os=f"Linux {platform.release()} {platform.machine()}")

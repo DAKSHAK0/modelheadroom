@@ -15,7 +15,7 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect seven passing tests on Linux.
+A successful comparison is silent. Expect ten passing tests on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -58,6 +58,35 @@ Check RAM, model compatibility and server flags if startup fails. Readiness
 and completion socket inactivity each have a 300-second timeout. A failed
 shell redirection may leave an empty report.
 
+## Verified CPU smoke test
+
+One live pair on a shared Linux x86-64 Xeon Platinum 8573C VM with a four-CPU
+quota and 16 GiB memory limit produced these results. Both streams delivered
+64 token IDs. This checks compatibility only. Host load and page cache affect
+timing, and this tiny model cannot predict how a larger model will fit.
+
+| Live case | Prompt tokens | TTFT (ms) | Output tokens/s | Peak RSS (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| short | 13 | 163.995 | 14.498 | 242.74 |
+| long | 1803 | 11132.716 | 8.205 | 255.97 |
+
+To reproduce, download the [official llama.cpp b13700 Linux x64 archive](https://github.com/ggml-org/llama.cpp/releases/download/b13700/llama-b13700-bin-ubuntu-x64.tar.gz)
+(build commit `2f0d9de96`) and [bartowski's Apache-2.0 SmolLM2-135M-Instruct Q4_K_M](https://huggingface.co/bartowski/SmolLM2-135M-Instruct-GGUF/resolve/09816acd5d99df7be770d85ea30822623dab342c/SmolLM2-135M-Instruct-Q4_K_M.gguf)
+into a fresh sibling directory named `smoke`. Save them as `runtime.tar.gz`
+and `model.gguf` respectively. From the repository root, verify both upstream
+SHA-256 digests before extracting or running anything.
+
+```sh
+(
+  set -e
+  cd ../smoke
+  echo 'fbc3ed5fdf0f7711aeb2b8efbc4fe08faa739e2bf02c063515bae3f80c86b49b  runtime.tar.gz' | sha256sum -c -
+  echo '2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d  model.gguf' | sha256sum -c -
+  tar xzf runtime.tar.gz
+) && python3 fit.py --model ../smoke/model.gguf --quant Q4_K_M --threads 4 \
+  --server ../smoke/llama-b13700/llama-server
+```
+
 ## Reading the measurements
 
 - Each case starts a fresh single-slot server on IPv4 loopback and shuts it
@@ -68,7 +97,8 @@ shell redirection may leave an empty report.
   streamed token ID, including connection and prompt processing. Model loading,
   startup warmup and hashing are excluded.
 - Output tokens/s is the server's decode rate from `timings.predicted_per_second`.
-  Check `output_tokens` for the actual count. Greedy generation requests 64
+  The CLI requires 64 streamed IDs and a matching final count. It rejects
+  incomplete runs before summarizing them. Greedy generation requests 64
   tokens with EOS ignored, so generated text may be unnatural. Text is discarded.
 - Peak RSS is the server process's Linux VmHWM at completion, including
   loading, warmup and resident mapped pages. It excludes other processes,
@@ -78,7 +108,7 @@ shell redirection may leave an empty report.
   fit. Hashing can warm the filesystem cache. Repeat under comparable load,
   using the same runtime build, model hash and settings. Runtime defaults
   beyond the explicit options can vary. Older servers without streamed IDs
-  or final timing fields may fail. No real-model numbers are bundled.
+  or final timing fields may fail. The offline sample remains synthetic.
 
 ## License
 
