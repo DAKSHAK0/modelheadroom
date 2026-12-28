@@ -21,7 +21,8 @@ python3 fit.py --mock --runs 3
 python3 -m unittest -v
 ```
 
-A successful comparison is silent. Expect 32 passing tests on Linux.
+A successful `cmp` is silent. It checks that the simulated output matches the
+sample byte for byte. Expect the test suite to finish with `OK` on Linux.
 The process test uses a temporary loopback HTTP fixture and skips on other systems.
 The mock command uses an in-memory transport and needs no network or server.
 
@@ -140,6 +141,10 @@ python3 compare.py --deltas before.json after.json
 python3 compare.py --ranges before.json after.json
 )
 ```
+
+Use `compare.py` for two live reports collected with `--verify-smoke`.
+It identifies simulated timings and unverified live inputs separately on
+stderr and exits 2 without printing measurements for either.
 
 The default checks compatibility only. `--deltas` adds a table for matching
 reports. Each short and long row compares the two medians, with the first

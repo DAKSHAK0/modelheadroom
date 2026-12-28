@@ -77,8 +77,14 @@ def live_workload(report):
 
 def metadata(report):
     """Comparison additionally requires pinned smoke inputs and CPU constraints."""
-    check(report["mode"] == "live" and report["smoke_inputs_verified"] is True,
-          "live smoke verification")
+    if report["mode"] == "MOCK - synthetic data only":
+        raise ValueError("MOCK timings are simulated. Use cmp sample.json mock.json "
+                         "to check the quickstart output.")
+    check(report["mode"] == "live", "live mode")
+    if report["smoke_inputs_verified"] is False:
+        raise ValueError("Unverified live report. Comparison requires live smoke verification. "
+                         "Collect both reports with fit.py --verify-smoke using the pinned files.")
+    check(report["smoke_inputs_verified"] is True, "smoke verification flag")
     return device_metadata(report)
 
 
@@ -157,7 +163,8 @@ def main():
     differences = [key for key in left if left[key] != right[key]]
     if differences:
         parser.exit(1, "Recorded fields differ: " + ", ".join(differences) + "\n")
-    message = "Recorded inputs match. Confirm the same machine and similar load before comparing."
+    message = ("Recorded inputs match. Live CPU measurements with pinned smoke inputs. "
+               "Confirm the same machine and similar load before comparing.")
     if args.deltas or args.ranges:
         try:
             message += "\n" + delta_table(*summaries, samples=samples)

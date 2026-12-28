@@ -31,6 +31,25 @@ def synthetic_report():
 
 
 class ComparisonTests(unittest.TestCase):
+    def test_comparison_explains_input_modes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fixture = Path(tmp, "fixture.json")
+            report = synthetic_report()
+            fixture.write_text(json.dumps(report))
+
+            def reject(first, second, reason):
+                result = subprocess.run([sys.executable, "compare.py", "--ranges", first, second],
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual((result.returncode, result.stdout), (2, ""))
+                self.assertIn(reason, result.stderr)
+
+            reject("sample.json", fixture, "report 1: MOCK timings are simulated")
+            reject(fixture, "sample.json", "report 2: MOCK timings are simulated")
+            reject("sample.json", "sample.json", "cmp sample.json mock.json")
+            report["smoke_inputs_verified"] = False
+            fixture.write_text(json.dumps(report))
+            reject(fixture, fixture, "fit.py --verify-smoke")
+
     def test_cli(self):
         with tempfile.TemporaryDirectory() as tmp:
             a, b = Path(tmp, "a"), Path(tmp, "b")
@@ -50,7 +69,7 @@ class ComparisonTests(unittest.TestCase):
 
             report["results"][0]["ttft_ms"] += 2
             report["summary"] = fit.summarize(report["results"], "live")
-            check(0, "Recorded inputs match")
+            check(0, "Live CPU measurements with pinned smoke inputs")
             for row in report["results"]:
                 if row["case"] == "long":
                     row["prompt_tokens"] += 1
